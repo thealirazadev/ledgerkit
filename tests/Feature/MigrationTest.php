@@ -10,6 +10,7 @@ $migrations = [
     '0002_create_ledger_entries_table.php',
     '0003_create_ledger_postings_table.php',
     '0004_create_ledger_snapshots_table.php',
+    '0005_create_ledger_triggers.php',
 ];
 
 it('migrates every ledger table', function () use ($tables) {

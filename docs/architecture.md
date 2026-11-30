@@ -117,7 +117,7 @@ account currency" a database guarantee on both engines with no trigger.
 | external_ref | string(191), nullable, indexed | joins back to the caller's domain object |
 | actor | string(191), nullable | who/what posted, e.g. `user:42`, `system:billing` |
 | reverses_entry_id | char(26), nullable, FK → ledger_entries.id, **unique** | set on reversing entries; unique makes double reversal impossible even under race |
-| posted_at | timestamp | business effective time; defaults to now; drives as-of queries |
+| posted_at | timestamp | business effective time; defaults to now; drives as-of queries. Stored as wall clock time in the application time zone: a value given in another zone is converted to the same instant first |
 | created_at | timestamp | no updated_at: entries are immutable |
 
 ### ledger_postings

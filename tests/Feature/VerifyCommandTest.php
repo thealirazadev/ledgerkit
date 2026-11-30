@@ -170,3 +170,62 @@ it('writes nothing', function () {
         DB::table('ledger_balance_snapshots')->count(),
     ])->toBe($before);
 });
+
+it('reports a count drift without a balance line when the balance still matches', function () {
+    [$cash, $revenue] = verifyAccounts();
+
+    plantEntry([[$cash, 10_000], [$revenue, -10_000]]);
+    $snapshot = plantSnapshot($cash, 10_000, 4);
+
+    $this->artisan('ledger:verify')
+        ->expectsOutputToContain("FAIL snapshot {$snapshot} account cash.main stored count 4 recomputed 1")
+        ->doesntExpectOutputToContain("FAIL snapshot {$snapshot} account cash.main stored 10000")
+        ->assertExitCode(1);
+});
+
+it('compares a recomputed balance beyond the integer range exactly', function () {
+    [$cash, $revenue] = verifyAccounts();
+
+    plantEntry([[$cash, PHP_INT_MAX], [$revenue, -PHP_INT_MAX]]);
+    plantEntry([[$cash, PHP_INT_MAX], [$revenue, -PHP_INT_MAX]]);
+    $snapshot = plantSnapshot($cash, PHP_INT_MAX, 2);
+
+    $this->artisan('ledger:verify')
+        ->expectsOutputToContain("FAIL snapshot {$snapshot} account cash.main stored 9223372036854775807 recomputed 18446744073709551614")
+        ->assertExitCode(1);
+});
+
+it('checks every snapshot in a fixed number of queries', function () {
+    $queriesFor = function (int $accounts): int {
+        $this->artisan('migrate:fresh')->run();
+
+        $revenue = Ledger::createAccount('revenue.main', 'Revenue', AccountType::Income, 'USD');
+
+        for ($i = 0; $i < $accounts; $i++) {
+            $cash = Ledger::createAccount("cash.{$i}", "Cash {$i}", AccountType::Asset, 'USD');
+            plantEntry([[$cash, 100 + $i], [$revenue, -100 - $i]]);
+            plantSnapshot($cash, 100 + $i, 1);
+        }
+
+        $count = 0;
+        DB::listen(function () use (&$count) {
+            $count++;
+        });
+
+        $this->artisan('ledger:verify')
+            ->expectsOutputToContain(sprintf('snapshots checked: %6d .. ok', $accounts))
+            ->assertExitCode(0)
+            ->run();
+
+        $counted = $count;
+        $count = PHP_INT_MIN; // stop this listener from mattering to the next call
+
+        return $counted;
+    };
+
+    $few = $queriesFor(1);
+    $many = $queriesFor(15);
+
+    expect($few)->toBeGreaterThan(0)
+        ->and($many)->toBe($few);
+});

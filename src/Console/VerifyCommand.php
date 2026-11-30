@@ -119,45 +119,58 @@ class VerifyCommand extends Command
     }
 
     /**
-     * Checks the latest snapshot of each account, the one balance reads start from.
+     * Checks the latest snapshot of each account, the one balance reads start
+     * from, against a full recomputation up to its boundary.
+     *
+     * One set-based query for every snapshot instead of one query per snapshot,
+     * and the comparison happens in SQL: SUM over bigint is exact there, so no
+     * value has to survive a round trip through PHP integers to be compared.
+     * Only the drifted snapshots come back, so memory follows the number of
+     * violations, not the number of accounts.
      *
      * @return array{0: int, 1: list<string>}
      */
     private function snapshotViolations(ConnectionInterface $connection, int|string|null $accountId): array
     {
         $latest = $connection->table('ledger_balance_snapshots')
+            ->when($accountId !== null, fn ($query) => $query->where('account_id', $accountId))
             ->groupBy('account_id')
             ->selectRaw('account_id, MAX(last_posting_id) AS boundary');
 
-        $snapshots = $connection->table('ledger_balance_snapshots as s')
+        $checked = $connection->query()->fromSub($latest, 'latest')->count();
+
+        $drifted = $connection->table('ledger_balance_snapshots as s')
             ->joinSub($latest, 'latest', function (JoinClause $join) {
                 $join->on('latest.account_id', '=', 's.account_id')
                     ->on('latest.boundary', '=', 's.last_posting_id');
             })
             ->join('ledger_accounts as a', 'a.id', '=', 's.account_id')
-            ->when($accountId !== null, fn ($query) => $query->where('s.account_id', $accountId))
+            ->leftJoin('ledger_postings as p', function (JoinClause $join) {
+                $join->on('p.account_id', '=', 's.account_id')
+                    ->on('p.id', '<=', 's.last_posting_id');
+            })
+            ->groupBy('s.id', 's.balance', 's.posting_count', 'a.code')
+            ->havingRaw('s.balance <> COALESCE(SUM(p.amount), 0) OR s.posting_count <> COUNT(p.id)')
             ->orderBy('s.id')
-            ->get(['s.id', 's.account_id', 's.last_posting_id', 's.balance', 's.posting_count', 'a.code']);
+            ->selectRaw(
+                's.id, s.balance, s.posting_count, a.code, '
+                .'COALESCE(SUM(p.amount), 0) AS recomputed_balance, COUNT(p.id) AS recomputed_count, '
+                .'CASE WHEN s.balance <> COALESCE(SUM(p.amount), 0) THEN 1 ELSE 0 END AS balance_drifted'
+            )
+            ->get();
 
         $violations = [];
 
-        foreach ($snapshots as $snapshot) {
-            $recomputed = $connection->table('ledger_postings')
-                ->where('account_id', $snapshot->account_id)
-                ->where('id', '<=', $snapshot->last_posting_id)
-                ->selectRaw('COALESCE(SUM(amount), 0) AS balance, COUNT(*) AS posting_count')
-                ->first();
-
-            // Sums come back as numeric strings on both engines; compare exactly.
-            if (bccomp((string) $snapshot->balance, (string) $recomputed->balance, 0) !== 0) {
-                $violations[] = "FAIL snapshot {$snapshot->id} account {$snapshot->code} stored {$snapshot->balance} recomputed {$recomputed->balance}";
+        foreach ($drifted as $snapshot) {
+            if ((int) $snapshot->balance_drifted === 1) {
+                $violations[] = "FAIL snapshot {$snapshot->id} account {$snapshot->code} stored {$snapshot->balance} recomputed {$snapshot->recomputed_balance}";
             }
 
-            if ((int) $snapshot->posting_count !== (int) $recomputed->posting_count) {
-                $violations[] = "FAIL snapshot {$snapshot->id} account {$snapshot->code} stored count {$snapshot->posting_count} recomputed {$recomputed->posting_count}";
+            if ((int) $snapshot->posting_count !== (int) $snapshot->recomputed_count) {
+                $violations[] = "FAIL snapshot {$snapshot->id} account {$snapshot->code} stored count {$snapshot->posting_count} recomputed {$snapshot->recomputed_count}";
             }
         }
 
-        return [count($snapshots), $violations];
+        return [$checked, $violations];
     }
 }

@@ -8,28 +8,32 @@ use LedgerKit\Models\Account;
 
 /**
  * Rows are planted with raw SQL on purpose: a corrupted ledger is exactly what
- * verify exists to catch, and the library will never write one.
+ * verify exists to catch, and the library will never write one. On PostgreSQL
+ * the engine refuses such rows too, so planting switches its triggers off for
+ * the one transaction that writes them.
  *
  * @param  list<array{0: Account, 1: int, 2?: string}>  $postings  account, amount, optional posted_at
  */
 function plantEntry(array $postings, string $postedAt = '2026-01-15 10:00:00'): string
 {
-    $id = (string) Str::ulid();
+    return withoutLedgerTriggers(function () use ($postings, $postedAt) {
+        $id = (string) Str::ulid();
 
-    DB::table('ledger_entries')->insert(['id' => $id, 'posted_at' => $postedAt, 'created_at' => $postedAt]);
+        DB::table('ledger_entries')->insert(['id' => $id, 'posted_at' => $postedAt, 'created_at' => $postedAt]);
 
-    foreach ($postings as $posting) {
-        DB::table('ledger_postings')->insert([
-            'entry_id' => $id,
-            'account_id' => $posting[0]->id,
-            'currency' => $posting[0]->currency,
-            'amount' => $posting[1],
-            'posted_at' => $posting[2] ?? $postedAt,
-            'created_at' => $postedAt,
-        ]);
-    }
+        foreach ($postings as $posting) {
+            DB::table('ledger_postings')->insert([
+                'entry_id' => $id,
+                'account_id' => $posting[0]->id,
+                'currency' => $posting[0]->currency,
+                'amount' => $posting[1],
+                'posted_at' => $posting[2] ?? $postedAt,
+                'created_at' => $postedAt,
+            ]);
+        }
 
-    return $id;
+        return $id;
+    });
 }
 
 function plantSnapshot(Account $account, int $balance, int $postingCount): int

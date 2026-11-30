@@ -2,10 +2,17 @@
 
 namespace LedgerKit;
 
+use DateTimeInterface;
+use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use LedgerKit\Exceptions\InvalidAccountException;
 use LedgerKit\Exceptions\UnknownAccountException;
 use LedgerKit\Models\Account;
+use LedgerKit\Models\BalanceSnapshot;
+use LedgerKit\Support\ExactInteger;
+use OverflowException;
 
 class LedgerService
 {
@@ -65,6 +72,88 @@ class LedgerService
         }
 
         return $account;
+    }
+
+    /**
+     * Current balance in minor units, signed debit positive: asset and expense
+     * accounts normally read positive, liability, income and equity negative.
+     *
+     * Reads the account's latest snapshot, when there is one, plus the postings
+     * past its boundary; the result is identical to a full recomputation.
+     * Never locks and never writes.
+     *
+     * @throws UnknownAccountException|OverflowException
+     */
+    public function balance(Account|string $account): int
+    {
+        $account = $this->resolveAccount($account);
+
+        $snapshot = BalanceSnapshot::query()
+            ->where('account_id', $account->id)
+            ->orderByDesc('last_posting_id')
+            ->first(['last_posting_id', 'balance']);
+
+        $tail = $this->connection()->table('ledger_postings')
+            ->where('account_id', $account->id)
+            ->when($snapshot !== null, fn ($query) => $query->where('id', '>', $snapshot->last_posting_id))
+            ->selectRaw('COALESCE(SUM(amount), 0) AS total')
+            ->value('total');
+
+        $tail = ExactInteger::fromSum($tail, "balance of {$account->code}");
+
+        return $snapshot === null
+            ? $tail
+            : ExactInteger::add($snapshot->balance, $tail, "balance of {$account->code}");
+    }
+
+    /**
+     * Balance in minor units over postings whose business posted_at is at or
+     * before $at, so a backdated entry counts in the period it claims. Always
+     * recomputes: snapshot boundaries are ordered by posting id, not by time.
+     *
+     * $at may carry any time zone; it is compared as the same instant in the
+     * application time zone, which is the zone posted_at is stored in.
+     *
+     * @throws UnknownAccountException|OverflowException
+     */
+    public function balanceAsOf(Account|string $account, DateTimeInterface $at): int
+    {
+        $account = $this->resolveAccount($account);
+
+        $total = $this->connection()->table('ledger_postings')
+            ->where('account_id', $account->id)
+            ->where('posted_at', '<=', Carbon::instance($at)->setTimezone(config('app.timezone', 'UTC')))
+            ->selectRaw('COALESCE(SUM(amount), 0) AS total')
+            ->value('total');
+
+        return ExactInteger::fromSum($total, "balance of {$account->code}");
+    }
+
+    /**
+     * A model is trusted only once it is known to be a stored account; a code
+     * is looked up.
+     *
+     * @internal
+     *
+     * @throws UnknownAccountException
+     */
+    public function resolveAccount(Account|string $account): Account
+    {
+        if (is_string($account)) {
+            return $this->account($account);
+        }
+
+        if (! $account->exists) {
+            throw UnknownAccountException::forCode((string) $account->code);
+        }
+
+        return $account;
+    }
+
+    /** @internal */
+    public function connection(): ConnectionInterface
+    {
+        return DB::connection(config('ledgerkit.connection'));
     }
 
     private function isUniqueViolation(QueryException $e): bool

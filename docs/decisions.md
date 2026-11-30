@@ -123,3 +123,16 @@ advisories that are fixed only in 12.x (signed URL handling, the email validatio
 validation). None of those code paths are used by the package or its tests, so the three ids are
 listed under `config.policy.advisories.ignore-id` in `composer.json`. Moving the package to
 Laravel 12 components is the alternative that would remove the ignores.
+
+## 13. ledger:verify recomputes snapshots in one set-based query
+
+The snapshot pass used to run one aggregate query per account's latest snapshot and compare the
+two sums in PHP with `bccomp`. On a ledger with many accounts that is one round trip per account,
+and every snapshot row came back to PHP whether it was fine or not. It now joins each latest
+snapshot to the account's postings up to its boundary, groups once, and lets `HAVING` keep only
+the snapshots whose stored balance or count differs from the recomputation. The query count no
+longer grows with the number of accounts (`VerifyCommandTest` pins it), memory follows the number
+of violations, and the comparison happens where `SUM` over `bigint` is exact, so a recomputed
+balance beyond the 64-bit range is still compared and printed digit for digit. It is still a
+full recomputation from postings, deliberately sharing no code with the balance reads or the
+snapshot builder it checks.

@@ -1,9 +1,9 @@
 # API Contracts - ledgerkit
 
 Status: of the contract below, `createAccount()`, `account()`, the `EntryDraft` metadata and
-line methods, the exceptions and `ledger:verify` are implemented. `post()`, idempotency,
-transfers, reversal, balances, snapshots, `ledger:snapshot` and `ledger:demo` are specified
-here and not built yet; the README's Status section is the current source of truth.
+line methods, the exceptions, `balance()`, `balanceAsOf()`, `SnapshotBuilder`,
+`ledger:snapshot` and `ledger:verify` are implemented. `post()`, idempotency, transfers,
+reversal and `ledger:demo` are specified here and not built yet.
 
 ledgerkit has no HTTP surface. Its contracts are three things, fixed here before any code is
 written: the **PHP public API** (the `Ledger` facade, result objects, and exceptions), the
@@ -197,15 +197,29 @@ they prefer credit-normal display. `balance()` may use the snapshot table (ident
 faster); `balanceAsOf()` always recomputes over `posted_at <= $at`, so backdated entries land
 in the period their `posted_at` claims.
 
+`$at` may be in any time zone: it is compared as the same instant in the application time
+zone, the zone `posted_at` is stored in. Both methods accept a code or a stored `Account`
+(`unknown_account` otherwise). Sums are computed by the database at arbitrary precision; a
+balance that does not fit a signed 64-bit int throws PHP's `\OverflowException` rather than
+coming back as a rounded float. That is not a `LedgerException`: it signals data no int-based
+API can represent, not a caller error.
+
 ### Snapshots
 
 ```php
-app(SnapshotBuilder::class)->build(Account|string $account): ?BalanceSnapshot;
+app(SnapshotBuilder::class)->build(Account|string $account, bool $ignoreMinTail = false): ?BalanceSnapshot;
 ```
 
 Returns the new snapshot, or null when nothing qualified (tail shorter than
-`snapshot.min_tail`, or no postings older than the safety window past the last boundary).
-Locked, idempotent, append-only; normally invoked via `ledger:snapshot`.
+`snapshot.min_tail` and `$ignoreMinTail` false, or no postings older than the safety window
+past the last boundary). Locked, idempotent, append-only; normally invoked via
+`ledger:snapshot`, whose `--force` is `$ignoreMinTail`.
+
+Each build is one short transaction: it takes the account row lock (`SELECT ... FOR UPDATE`),
+picks the boundary as the highest posting id of the account created at least
+`snapshot.safety_window_seconds` ago, and appends previous balance + tail sum. The tail count
+compared against `min_tail` is the number of postings between the previous boundary and the
+new one. `ledger:snapshot` runs one such transaction per account, never one across the run.
 
 ### Read models
 

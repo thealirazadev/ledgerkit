@@ -54,7 +54,13 @@ $cash = Ledger::createAccount('assets.cash', 'Cash on hand', AccountType::Asset,
 $same = Ledger::account('assets.cash'); // throws UnknownAccountException if the code is missing
 ```
 
+```php
+Ledger::balance('assets.cash');                                  // signed minor units, debit positive
+Ledger::balanceAsOf('assets.cash', new DateTimeImmutable('2026-01-31 23:59:59'));
+```
+
 ```bash
+php artisan ledger:snapshot                      # append balance snapshots (--account=, --force)
 php artisan ledger:verify                        # read-only invariant proof
 php artisan ledger:verify --account=assets.cash  # limit the snapshot pass to one account
 ```

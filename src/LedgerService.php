@@ -9,9 +9,11 @@ use LedgerKit\Models\Account;
 
 class LedgerService
 {
-    private const CODE_PATTERN = '/^[a-z0-9._-]{1,64}$/';
+    // D: without it `$` also matches before a trailing newline, so "cash\n"
+    // passed and was stored as a second, invisible-looking account code.
+    private const CODE_PATTERN = '/^[a-z0-9._-]{1,64}$/D';
 
-    private const CURRENCY_PATTERN = '/^[A-Z]{3}$/';
+    private const CURRENCY_PATTERN = '/^[A-Z]{3}$/D';
 
     /**
      * @throws InvalidAccountException
@@ -58,6 +60,14 @@ class LedgerService
      */
     public function account(string $code): Account
     {
+        // A string that is not a valid code cannot name an account. Checking it
+        // here, not in SQL, keeps the answer the same on every engine: MySQL's
+        // default collation ignores case and trailing spaces, so 'CASH.MAIN '
+        // would otherwise resolve there and miss on PostgreSQL.
+        if (preg_match(self::CODE_PATTERN, $code) !== 1) {
+            throw UnknownAccountException::forCode($code);
+        }
+
         $account = Account::query()->where('code', $code)->first();
 
         if ($account === null) {

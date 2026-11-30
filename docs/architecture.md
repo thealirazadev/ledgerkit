@@ -157,6 +157,10 @@ Both engines:
 - Posting currency equals account currency (composite FK, no trigger needed).
 - Immutability: `BEFORE UPDATE` and `BEFORE DELETE` row triggers on `ledger_postings` and
   `ledger_entries` raise an error (Postgres `RAISE EXCEPTION`, MySQL `SIGNAL SQLSTATE '45000'`).
+  Status: built for PostgreSQL in `0005_create_ledger_triggers.php` (SQLSTATE 23001,
+  `restrict_violation`); the MySQL triggers are not built yet. Creating a trigger on MySQL
+  with binary logging on (the default) also needs `SUPER`/`SET_USER_ID` or
+  `log_bin_trust_function_creators=1`, which the migration will have to document.
 - One reversal per entry (unique index on `reverses_entry_id`).
 - At most one entry per idempotency key (unique index).
 
@@ -168,6 +172,13 @@ PostgreSQL only:
   writer, including raw SQL, gets aborted at commit if the entry does not balance. The trigger
   re-checks per inserted row (so an N-line entry checks N times); N is small and correctness
   beats the micro-optimization of dedup-at-commit.
+  Built in `0005_create_ledger_triggers.php`, with two additions. A second deferred constraint
+  trigger on `ledger_entries` runs the same check for every inserted entry, because an entry
+  committed with no postings at all never fires the postings trigger. And the migration adds
+  the `ledger_postings (entry_id)` index the check reads through: PostgreSQL does not index
+  foreign key columns on its own, so without it every inserted posting would scan the table.
+  The violation is raised by `COMMIT` with SQLSTATE 23514 (`check_violation`); Laravel does
+  not wrap commit failures, so callers see a `PDOException`, not a `QueryException`.
 
 MySQL limitation (documented trade-off, not an oversight): MySQL has no deferrable constraint
 triggers and no statement-level triggers, so balanced-at-commit cannot be expressed in the

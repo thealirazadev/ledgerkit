@@ -1,0 +1,115 @@
+<?php
+
+namespace LedgerKit;
+
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
+use LedgerKit\Exceptions\UnknownAccountException;
+use LedgerKit\Models\Account;
+use LedgerKit\Models\BalanceSnapshot;
+use LedgerKit\Support\ExactInteger;
+use OverflowException;
+
+/**
+ * Appends balance snapshots so Ledger::balance() does not have to sum an
+ * account's whole history.
+ *
+ * Safety window assumption: a snapshot boundary only covers postings older
+ * than `ledgerkit.snapshot.safety_window_seconds`. Posting ids are taken at
+ * insert but become visible at commit, so a younger id can commit before an
+ * older one; a boundary at the newest visible id could skip the older one
+ * forever. The window keeps the boundary behind any write still in flight,
+ * which holds as long as no transaction writing ledger rows lives longer
+ * than the window.
+ */
+class SnapshotBuilder
+{
+    public function __construct(private readonly LedgerService $ledger) {}
+
+    /**
+     * Builds at most one new snapshot for the account and returns it, or null
+     * when nothing qualified: no postings older than the safety window past
+     * the last boundary, or fewer of them than `snapshot.min_tail` (unless
+     * $ignoreMinTail). Idempotent and append only.
+     *
+     * @throws UnknownAccountException|OverflowException
+     */
+    public function build(Account|string $account, bool $ignoreMinTail = false): ?BalanceSnapshot
+    {
+        return $this->attempt($account, $ignoreMinTail)->snapshot;
+    }
+
+    /**
+     * build() with the reason a run wrote nothing, for ledger:snapshot.
+     *
+     * @internal
+     *
+     * @throws UnknownAccountException|OverflowException
+     */
+    public function attempt(Account|string $account, bool $ignoreMinTail = false): SnapshotOutcome
+    {
+        $account = $this->ledger->resolveAccount($account);
+        $connection = $this->ledger->connection();
+
+        return $connection->transaction(function () use ($account, $connection, $ignoreMinTail) {
+            // Serializes concurrent builds of one account (and anything else
+            // that takes the same account row lock) without blocking readers.
+            $connection->table('ledger_accounts')->where('id', $account->id)->lockForUpdate()->value('id');
+
+            $previous = BalanceSnapshot::query()
+                ->where('account_id', $account->id)
+                ->orderByDesc('last_posting_id')
+                ->first();
+
+            $previousBoundary = $previous === null ? 0 : $previous->last_posting_id;
+            $window = max(0, (int) config('ledgerkit.snapshot.safety_window_seconds', 300));
+
+            $boundary = $connection->table('ledger_postings')
+                ->where('account_id', $account->id)
+                ->where('id', '>', $previousBoundary)
+                ->where('created_at', '<=', Carbon::now()->subSeconds($window))
+                ->max('id');
+
+            if ($boundary === null) {
+                return SnapshotOutcome::skipped(
+                    $account,
+                    0,
+                    "no postings older than {$window}s past boundary {$previousBoundary}"
+                );
+            }
+
+            $tail = $connection->table('ledger_postings')
+                ->where('account_id', $account->id)
+                ->where('id', '>', $previousBoundary)
+                ->where('id', '<=', $boundary)
+                ->selectRaw('COUNT(*) AS posting_count, COALESCE(SUM(amount), 0) AS total')
+                ->first();
+
+            $tailCount = (int) $tail->posting_count;
+            $minTail = (int) config('ledgerkit.snapshot.min_tail', 1000);
+
+            if (! $ignoreMinTail && $tailCount < $minTail) {
+                return SnapshotOutcome::skipped($account, $tailCount, "tail {$tailCount} < min_tail {$minTail}");
+            }
+
+            $what = "snapshot balance of {$account->code}";
+            $tailSum = ExactInteger::fromSum($tail->total, $what);
+
+            $snapshot = BalanceSnapshot::query()->create([
+                'account_id' => $account->id,
+                'last_posting_id' => (int) $boundary,
+                'balance' => $previous === null ? $tailSum : ExactInteger::add($previous->balance, $tailSum, $what),
+                'posting_count' => ($previous === null ? 0 : $previous->posting_count) + $tailCount,
+            ]);
+
+            Log::info('ledger.snapshot_built', [
+                'account_id' => $account->id,
+                'boundary' => $snapshot->last_posting_id,
+                'balance' => $snapshot->balance,
+                'posting_count' => $snapshot->posting_count,
+            ]);
+
+            return SnapshotOutcome::built($account, $snapshot, $tailCount);
+        });
+    }
+}

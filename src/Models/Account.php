@@ -3,6 +3,7 @@
 namespace LedgerKit\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use LedgerKit\AccountType;
 use LedgerKit\Exceptions\InvalidAccountException;
 
@@ -41,5 +42,11 @@ class Account extends Model
     public function getConnectionName(): ?string
     {
         return config('ledgerkit.connection');
+    }
+
+    /** @return HasMany<Posting, $this> */
+    public function postings(): HasMany
+    {
+        return $this->hasMany(Posting::class)->orderBy('id');
     }
 }

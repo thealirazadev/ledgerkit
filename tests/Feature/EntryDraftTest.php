@@ -121,8 +121,12 @@ it('stores a posted_at given in another time zone at the instant it names', func
         expect($posting['posted_at']->toDateTimeString())->toBe('2026-03-01 14:30:00');
     }
 
-    // The column keeps no offset, so what lands is the wall clock time above.
-    DB::table('ledger_entries')->insert($compiled['entry']);
+    // The column keeps no offset, so what lands is the wall clock time above. The
+    // postings go in with the entry: on PostgreSQL a committed entry must balance.
+    DB::transaction(function () use ($compiled) {
+        DB::table('ledger_entries')->insert($compiled['entry']);
+        DB::table('ledger_postings')->insert($compiled['postings']);
+    });
 
     expect(DB::table('ledger_entries')->where('id', $compiled['entry']['id'])->value('posted_at'))
         ->toStartWith('2026-03-01 14:30:00');

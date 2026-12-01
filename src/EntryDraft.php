@@ -2,6 +2,7 @@
 
 namespace LedgerKit;
 
+use DateTimeImmutable;
 use DateTimeInterface;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
@@ -95,9 +96,17 @@ final class EntryDraft
         return new self($this->ledger, $this->lines, $this->description, $this->externalRef, $actor, $this->postedAt, $this->reversesEntryId);
     }
 
-    /** Business effective time; drives as-of queries. Defaults to now. */
+    /**
+     * Business effective time; drives as-of queries. Defaults to now.
+     *
+     * Any time zone is accepted: the instant is what counts, and compile()
+     * stores it in the application time zone. The value is copied, so later
+     * changes to a mutable DateTime passed here do not reach the draft.
+     */
     public function postedAt(DateTimeInterface $at): self
     {
+        $at = DateTimeImmutable::createFromInterface($at);
+
         return new self($this->ledger, $this->lines, $this->description, $this->externalRef, $this->actor, $at, $this->reversesEntryId);
     }
 
@@ -131,7 +140,14 @@ final class EntryDraft
         $accounts = $this->resolveAccounts();
 
         $now = Carbon::now();
-        $postedAt = $this->postedAt !== null ? Carbon::instance($this->postedAt) : $now;
+
+        // The query builder writes a DateTime as its wall clock time and drops
+        // the offset, and posted_at is a zoneless column read back (and compared
+        // by balanceAsOf) in the application time zone. Converting here keeps a
+        // value given in any other zone at the instant it names.
+        $postedAt = $this->postedAt !== null
+            ? Carbon::instance($this->postedAt)->setTimezone(config('app.timezone', 'UTC'))
+            : $now;
         $entryId = (string) Str::ulid();
 
         $postings = [];

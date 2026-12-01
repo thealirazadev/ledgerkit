@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Support\Facades\DB;
 use LedgerKit\AccountType;
 use LedgerKit\Exceptions\InvalidAmountException;
 use LedgerKit\Exceptions\InvalidEntryException;
@@ -98,6 +99,48 @@ it('carries metadata and posted_at onto the entry and every posting', function (
     foreach ($compiled['postings'] as $posting) {
         expect($posting['posted_at']->toDateTimeString())->toBe('2026-03-01 09:30:00');
     }
+});
+
+it('stores a posted_at given in another time zone at the instant it names', function () {
+    draftAccounts();
+
+    // 09:30 in New York on 1 March is 14:30 UTC (EST, UTC-5).
+    $at = new DateTimeImmutable('2026-03-01 09:30:00', new DateTimeZone('America/New_York'));
+
+    $compiled = Ledger::entry()
+        ->debit('cash.usd', 100)
+        ->credit('revenue.usd', 100)
+        ->postedAt($at)
+        ->compile();
+
+    expect($compiled['entry']['posted_at']->getTimezone()->getName())->toBe('UTC')
+        ->and($compiled['entry']['posted_at']->toDateTimeString())->toBe('2026-03-01 14:30:00')
+        ->and($compiled['entry']['posted_at']->getTimestamp())->toBe($at->getTimestamp());
+
+    foreach ($compiled['postings'] as $posting) {
+        expect($posting['posted_at']->toDateTimeString())->toBe('2026-03-01 14:30:00');
+    }
+
+    // The column keeps no offset, so what lands is the wall clock time above.
+    DB::table('ledger_entries')->insert($compiled['entry']);
+
+    expect(DB::table('ledger_entries')->where('id', $compiled['entry']['id'])->value('posted_at'))
+        ->toStartWith('2026-03-01 14:30:00');
+});
+
+it('copies posted_at so later changes to a mutable DateTime do not reach the draft', function () {
+    draftAccounts();
+
+    $at = new DateTime('2026-03-01 09:30:00', new DateTimeZone('UTC'));
+
+    $draft = Ledger::entry()
+        ->debit('cash.usd', 100)
+        ->credit('revenue.usd', 100)
+        ->postedAt($at);
+
+    $at->modify('+1 day');
+
+    expect($draft->compile()['entry']['posted_at']->toDateTimeString())->toBe('2026-03-01 09:30:00');
 });
 
 it('leaves the original draft untouched when a mutator is called', function () {

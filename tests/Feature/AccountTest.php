@@ -58,6 +58,8 @@ it('rejects an invalid account code', function (string $code) {
     'spaces' => 'cash main',
     'slash' => 'cash/main',
     'too long' => str_repeat('c', 65),
+    'trailing newline' => "cash.main\n",
+    'leading newline' => "\ncash.main",
 ]);
 
 it('rejects an invalid currency', function (string $currency) {
@@ -71,7 +73,18 @@ it('rejects an invalid currency', function (string $currency) {
     'four letters' => 'USDX',
     'digits' => 'US1',
     'empty' => '',
+    'trailing newline' => "USD\n",
 ]);
+
+it('reports a currency with a trailing newline as invalid_account, not a driver error', function () {
+    try {
+        Ledger::createAccount('cash.main', 'Cash', AccountType::Asset, "USD\n");
+        $this->fail('Expected the currency to be rejected.');
+    } catch (InvalidAccountException $e) {
+        expect($e->errorCode())->toBe('invalid_account')
+            ->and($e->context())->toBe(['code' => 'cash.main', 'currency' => "USD\n"]);
+    }
+});
 
 it('rejects an empty or oversized account name', function (string $name) {
     expect(fn () => Ledger::createAccount('cash.main', $name, AccountType::Asset, 'USD'))
@@ -90,6 +103,22 @@ it('throws unknown_account when the code does not resolve', function () {
             ->and($e->context())->toBe(['code' => 'missing.account']);
     }
 });
+
+it('resolves only the exact code, whatever the column collation', function (string $code) {
+    Ledger::createAccount('cash.main', 'Main cash', AccountType::Asset, 'USD');
+
+    try {
+        Ledger::account($code);
+        $this->fail('Expected a non-canonical code not to resolve.');
+    } catch (UnknownAccountException $e) {
+        expect($e->errorCode())->toBe('unknown_account')
+            ->and($e->context())->toBe(['code' => $code]);
+    }
+})->with([
+    'uppercase' => 'CASH.MAIN',
+    'trailing space' => 'cash.main ',
+    'trailing newline' => "cash.main\n",
+]);
 
 it('lets the name change but keeps code, type and currency write once', function (string $field, mixed $value) {
     $account = Ledger::createAccount('cash.main', 'Main cash', AccountType::Asset, 'USD');

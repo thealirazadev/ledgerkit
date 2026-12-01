@@ -83,7 +83,9 @@ Work in progress. Implemented today: the package skeleton and service provider, 
 constraint-hardened schema for PostgreSQL and MySQL (accounts, entries, postings, balance
 snapshots), account creation and lookup (code, type and currency are write once), the
 validating entry draft builder (it compiles a balanced entry into rows but cannot post them yet),
-and the read-only `ledger:verify` command. The posting transaction, immutability triggers,
-idempotent replay, transfers, reversal, balance queries, the snapshot builder and the
+the read-only `ledger:verify` command, and on PostgreSQL the engine-level triggers: entries and
+postings reject UPDATE and DELETE, and an entry that does not balance (or has fewer than two
+postings) is aborted at commit whoever wrote it. The posting transaction, the MySQL immutability
+triggers, idempotent replay, transfers, reversal, balance queries, the snapshot builder and the
 `ledger:demo` and `ledger:snapshot` commands are specified in `docs/architecture.md` and
 `docs/api-contracts.md` and not built yet; those two commands are not registered until they exist.

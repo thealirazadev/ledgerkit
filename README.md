@@ -68,7 +68,7 @@ php artisan ledger:verify --account=assets.cash  # limit the snapshot pass to on
 ## Stack
 
 - PHP 8.3, composer package (`illuminate/database`, `illuminate/support`,
-  `illuminate/console` ^11), `ext-bcmath`
+  `illuminate/console` ^12), `ext-bcmath`
 - PostgreSQL 15+ (primary) / MySQL 8.x (supported); SQLite intentionally unsupported
 - Pest on PHPUnit with orchestra/testbench, run against both real engines
 - Laravel Pint (default Laravel preset, no config file)

@@ -46,8 +46,8 @@ Ledger::balanceAsOf($account, $at)           → SUM(amount) WHERE posted_at <= 
 - **PHP 8.3, composer package** - `thealirazadev/ledgerkit`, namespace `LedgerKit\`. Native enums
   for account types, readonly value objects for drafts. `ext-bcmath` is required for the only
   derived arithmetic in the package (decimal-string input conversion); core sums are integer SQL.
-- **illuminate/database, illuminate/support, illuminate/console ^11** - The package consumes
-  Laravel 11 components, not the full framework: Eloquent models, the schema builder and
+- **illuminate/database, illuminate/support, illuminate/console ^12** - The package consumes
+  Laravel 12 components, not the full framework: Eloquent models, the schema builder and
   migrations, and the console kernel for the three artisan commands. A service provider wires
   everything; the host app publishes nothing except (optionally) the config file.
 - **PostgreSQL 15+ (primary), MySQL 8.x (supported)** - Postgres is primary because it is the
@@ -292,7 +292,7 @@ entry's sums from the stored postings. This asymmetry is why PostgreSQL is the p
 
 ```
 composer.json                              # thealirazadev/ledgerkit; php 8.3, ext-bcmath,
-                                           # illuminate/{database,support,console} ^11 (pinned)
+                                           # illuminate/{database,support,console} ^12 (pinned)
 config/ledgerkit.php                       # connection, snapshot.safety_window_seconds,
                                            # snapshot.min_tail
 database/migrations/

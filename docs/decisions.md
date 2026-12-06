@@ -115,14 +115,14 @@ behaviour under test lives in CHECK constraints, foreign keys and unique indexes
 in-memory database would not reproduce. A dedicated `sqlite_unsupported` connection exists only
 so the driver guard has something to refuse.
 
-## 12. Dev-only advisory ignores for the Laravel 11 test harness
+## 12. Laravel 12 components, no advisory ignores
 
-The runtime requirements are pinned `illuminate/*` 11.x components. `orchestra/testbench` 9 pulls
-in `laravel/framework` 11.x as a dev dependency, and composer blocks that branch for three
-advisories that are fixed only in 12.x (signed URL handling, the email validation rule and file
-validation). None of those code paths are used by the package or its tests, so the three ids are
-listed under `config.policy.advisories.ignore-id` in `composer.json`. Moving the package to
-Laravel 12 components is the alternative that would remove the ignores.
+The package first pinned `illuminate/*` 11.x and carried three `config.policy.advisories.ignore-id`
+entries, because `orchestra/testbench` 9 pulls in `laravel/framework` 11.x as a dev dependency and
+composer blocks that branch for advisories fixed only in 12.x. Laravel 11 no longer gets security
+fixes, so the ignores only grew. The runtime requirements now pin `illuminate/*` 12.x and the test
+harness uses `orchestra/testbench` 10; `composer audit` is clean with no ignores. Supporting a newer
+major is the same move again: bump the three components and testbench together.
 
 ## 13. ledger:verify recomputes snapshots in one set-based query
 

@@ -18,13 +18,13 @@
     "require": {
         "php": "^8.3",
         "ext-bcmath": "*",
-        "illuminate/console": "11.51.0",
-        "illuminate/database": "11.51.0",
-        "illuminate/support": "11.51.0"
+        "illuminate/console": "12.75.0",
+        "illuminate/database": "12.75.0",
+        "illuminate/support": "12.75.0"
     },
     "require-dev": {
         "laravel/pint": "1.29.3",
-        "orchestra/testbench": "9.17.0",
+        "orchestra/testbench": "10.13.0",
         "pestphp/pest": "3.8.7"
     },
     "autoload": {
@@ -51,15 +51,6 @@
         "sort-packages": true,
         "allow-plugins": {
             "pestphp/pest-plugin": true
-        },
-        "policy": {
-            "advisories": {
-                "ignore-id": [
-                    "PKSA-m5cs-t1y6-qpcs",
-                    "PKSA-3r5d-mb8f-1qw9",
-                    "PKSA-mdq4-51ck-6kdq"
-                ]
-            }
         }
     },
     "minimum-stability": "stable",

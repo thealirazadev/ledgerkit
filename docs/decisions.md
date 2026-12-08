@@ -2,8 +2,8 @@
 
 This file records the engineering decisions behind ledgerkit that the code in this repository
 already reflects, with the reason for each and the bugs or edge cases that shaped them. The
-remaining parts of the design (posting transaction, triggers, idempotent replay, balances,
-snapshots, commands) are specified in `docs/architecture.md` and `docs/api-contracts.md`.
+remaining parts of the design (transfers, reversal, the MySQL immutability triggers and
+`ledger:demo`) are specified in `docs/architecture.md` and `docs/api-contracts.md`.
 
 ## 1. Amounts are signed integers, debit positive
 
@@ -136,3 +136,19 @@ of violations, and the comparison happens where `SUM` over `bigint` is exact, so
 balance beyond the 64-bit range is still compared and printed digit for digit. It is still a
 full recomputation from postings, deliberately sharing no code with the balance reads or the
 snapshot builder it checks.
+
+## 14. Posting writes two statements and lets the key's unique index settle retries
+
+`post()` compiles the draft first, so a rejected draft runs no write SQL, then inserts the entry
+row and all postings (one multi-row insert) in a single transaction and nothing else, which keeps
+the snapshot safety window an easy assumption. With an idempotency key there is no read before
+the insert: two concurrent retries both insert, the unique index on `idempotency_key` picks the
+winner, and the loser catches the unique violation, rolls back and reads the winner. Matching
+fingerprints return the stored entry with `replayed = true`; different ones raise
+`idempotency_conflict` and log both fingerprints, never the lines.
+
+The fingerprint is a sha256 over the sorted `account_id:currency:amount` lines, so line order,
+description, actor, external ref and `posted_at` do not count: a webhook retried a minute later
+with a fresh timestamp is still the same payment. Inside a caller's transaction Laravel runs the
+write in a savepoint, so a replay rolls back only the failed insert and the caller's transaction
+stays usable on PostgreSQL, where any error would otherwise abort the whole transaction.

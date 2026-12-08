@@ -1,9 +1,9 @@
 # API Contracts - ledgerkit
 
 Status: of the contract below, `createAccount()`, `account()`, the `EntryDraft` metadata and
-line methods, the exceptions, `balance()`, `balanceAsOf()`, `SnapshotBuilder`,
-`ledger:snapshot` and `ledger:verify` are implemented. `post()`, idempotency, transfers,
-reversal and `ledger:demo` are specified here and not built yet.
+line methods, `post()` with idempotency keys, `PostedEntry`, the exceptions, `balance()`,
+`balanceAsOf()`, `SnapshotBuilder`, `ledger:snapshot` and `ledger:verify` are implemented.
+Transfers, reversal and `ledger:demo` are specified here and not built yet.
 
 ledgerkit has no HTTP surface. Its contracts are three things, fixed here before any code is
 written: the **PHP public API** (the `Ledger` facade, result objects, and exceptions), the

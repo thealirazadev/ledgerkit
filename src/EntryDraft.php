@@ -6,6 +6,7 @@ use DateTimeImmutable;
 use DateTimeInterface;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
+use LedgerKit\Exceptions\IdempotencyConflictException;
 use LedgerKit\Exceptions\InvalidAmountException;
 use LedgerKit\Exceptions\InvalidEntryException;
 use LedgerKit\Exceptions\UnbalancedEntryException;
@@ -23,6 +24,8 @@ final class EntryDraft
     private const MAX_EXTERNAL_REF = 191;
 
     private const MAX_ACTOR = 191;
+
+    private const MAX_IDEMPOTENCY_KEY = 191;
 
     /**
      * ISO 4217 minor unit exponents that are not 2. Anything unlisted is 2,
@@ -50,6 +53,7 @@ final class EntryDraft
         private readonly ?string $actor = null,
         private readonly ?DateTimeInterface $postedAt = null,
         private readonly ?string $reversesEntryId = null,
+        private readonly ?string $idempotencyKey = null,
     ) {}
 
     /**
@@ -79,21 +83,21 @@ final class EntryDraft
     {
         $this->assertMetadata($description, self::MAX_DESCRIPTION, 'description');
 
-        return new self($this->ledger, $this->lines, $description, $this->externalRef, $this->actor, $this->postedAt, $this->reversesEntryId);
+        return $this->with(description: $description);
     }
 
     public function externalRef(string $ref): self
     {
         $this->assertMetadata($ref, self::MAX_EXTERNAL_REF, 'external_ref');
 
-        return new self($this->ledger, $this->lines, $this->description, $ref, $this->actor, $this->postedAt, $this->reversesEntryId);
+        return $this->with(externalRef: $ref);
     }
 
     public function actor(string $actor): self
     {
         $this->assertMetadata($actor, self::MAX_ACTOR, 'actor');
 
-        return new self($this->ledger, $this->lines, $this->description, $this->externalRef, $actor, $this->postedAt, $this->reversesEntryId);
+        return $this->with(actor: $actor);
     }
 
     /**
@@ -107,7 +111,46 @@ final class EntryDraft
     {
         $at = DateTimeImmutable::createFromInterface($at);
 
-        return new self($this->ledger, $this->lines, $this->description, $this->externalRef, $this->actor, $at, $this->reversesEntryId);
+        return $this->with(postedAt: $at);
+    }
+
+    /**
+     * A retry with the same key and the same lines returns the entry the first
+     * call posted instead of posting twice; the same key with different lines
+     * is refused with idempotency_conflict. Metadata and posted_at are not
+     * compared, so a retry may carry a fresh timestamp.
+     *
+     * @throws InvalidEntryException
+     */
+    public function withIdempotencyKey(string $key): self
+    {
+        $this->assertMetadata($key, self::MAX_IDEMPOTENCY_KEY, 'idempotency_key');
+
+        return $this->with(idempotencyKey: $key);
+    }
+
+    /**
+     * Validates the draft and writes the entry and its postings in one
+     * transaction.
+     *
+     * @throws UnbalancedEntryException|InvalidAmountException|UnknownAccountException
+     * @throws IdempotencyConflictException
+     */
+    public function post(): PostedEntry
+    {
+        return $this->ledger->post($this);
+    }
+
+    /** @internal */
+    public function idempotencyKey(): ?string
+    {
+        return $this->idempotencyKey;
+    }
+
+    /** @internal */
+    public function reversesEntryId(): ?string
+    {
+        return $this->reversesEntryId;
     }
 
     /**
@@ -118,7 +161,7 @@ final class EntryDraft
      */
     public function reversing(string $entryId): self
     {
-        return new self($this->ledger, $this->lines, $this->description, $this->externalRef, $this->actor, $this->postedAt, $entryId);
+        return $this->with(reversesEntryId: $entryId);
     }
 
     /**
@@ -179,6 +222,8 @@ final class EntryDraft
         return [
             'entry' => [
                 'id' => $entryId,
+                'idempotency_key' => $this->idempotencyKey,
+                'idempotency_fingerprint' => $this->idempotencyKey === null ? null : self::fingerprint($postings),
                 'description' => $this->description,
                 'external_ref' => $this->externalRef,
                 'actor' => $this->actor,
@@ -190,11 +235,58 @@ final class EntryDraft
         ];
     }
 
+    /**
+     * The economic content of an entry: its (account, currency, amount) lines
+     * in a canonical order, hashed. Line order and metadata do not change it.
+     *
+     * @internal
+     *
+     * @param  iterable<array{account_id: int|string, currency: string, amount: int|string}>  $postings
+     */
+    public static function fingerprint(iterable $postings): string
+    {
+        $lines = [];
+
+        foreach ($postings as $posting) {
+            $lines[] = sprintf('%d:%s:%d', $posting['account_id'], $posting['currency'], $posting['amount']);
+        }
+
+        sort($lines, SORT_STRING);
+
+        return hash('sha256', implode("\n", $lines));
+    }
+
+    /**
+     * Copies the draft with the named fields replaced.
+     *
+     * @param  list<array{account: Account|string, amount: int|string|float, sign: int}>|null  $lines
+     */
+    private function with(
+        ?array $lines = null,
+        ?string $description = null,
+        ?string $externalRef = null,
+        ?string $actor = null,
+        ?DateTimeInterface $postedAt = null,
+        ?string $reversesEntryId = null,
+        ?string $idempotencyKey = null,
+    ): self {
+        return new self(
+            $this->ledger,
+            $lines ?? $this->lines,
+            $description ?? $this->description,
+            $externalRef ?? $this->externalRef,
+            $actor ?? $this->actor,
+            $postedAt ?? $this->postedAt,
+            $reversesEntryId ?? $this->reversesEntryId,
+            $idempotencyKey ?? $this->idempotencyKey,
+        );
+    }
+
     private function withLine(Account|string $account, int|string|float $amount, int $sign): self
     {
         $lines = [...$this->lines, ['account' => $account, 'amount' => $amount, 'sign' => $sign]];
 
-        return new self($this->ledger, $lines, $this->description, $this->externalRef, $this->actor, $this->postedAt, $this->reversesEntryId);
+        return $this->with(lines: $lines);
     }
 
     /**

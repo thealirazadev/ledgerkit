@@ -7,10 +7,15 @@ use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use LedgerKit\Exceptions\IdempotencyConflictException;
 use LedgerKit\Exceptions\InvalidAccountException;
+use LedgerKit\Exceptions\InvalidAmountException;
+use LedgerKit\Exceptions\UnbalancedEntryException;
 use LedgerKit\Exceptions\UnknownAccountException;
 use LedgerKit\Models\Account;
 use LedgerKit\Models\BalanceSnapshot;
+use LedgerKit\Models\Entry;
 use LedgerKit\Support\ExactInteger;
 use OverflowException;
 
@@ -60,6 +65,58 @@ class LedgerService
     public function entry(): EntryDraft
     {
         return new EntryDraft($this);
+    }
+
+    /**
+     * Writes a validated draft: the entry row and all its postings in one
+     * transaction, nothing else. A draft that fails validation writes nothing.
+     *
+     * With an idempotency key, the unique index on the key decides which of
+     * two concurrent posts wins, not a read before the insert. The loser
+     * rolls back, reads the winner, and gets it back as replayed when the
+     * lines match, or idempotency_conflict when they do not. Inside a caller's
+     * transaction the write runs in a savepoint, so a replay leaves the
+     * caller's transaction usable.
+     *
+     * @internal Use EntryDraft::post().
+     *
+     * @throws UnbalancedEntryException|InvalidAmountException|UnknownAccountException
+     * @throws IdempotencyConflictException
+     */
+    public function post(EntryDraft $draft): PostedEntry
+    {
+        $rows = $draft->compile();
+        $connection = $this->connection();
+
+        try {
+            $connection->transaction(function () use ($connection, $rows): void {
+                $connection->table('ledger_entries')->insert($rows['entry']);
+                $connection->table('ledger_postings')->insert($rows['postings']);
+            });
+        } catch (QueryException $e) {
+            $key = $rows['entry']['idempotency_key'];
+
+            if ($key !== null && $this->isUniqueViolation($e)) {
+                $existing = Entry::query()->where('idempotency_key', $key)->first();
+
+                if ($existing !== null) {
+                    return $this->replay($existing, $rows['entry']['idempotency_fingerprint']);
+                }
+            }
+
+            throw $e;
+        }
+
+        $entry = Entry::query()->findOrFail($rows['entry']['id']);
+        $postings = $entry->postings()->get();
+
+        Log::info('ledger.entry_posted', [
+            'entry_id' => $entry->id,
+            'line_count' => $postings->count(),
+            'currencies' => implode(',', $postings->pluck('currency')->unique()->sort()->values()->all()),
+        ]);
+
+        return new PostedEntry($entry, $postings, false);
     }
 
     /**
@@ -164,6 +221,32 @@ class LedgerService
     public function connection(): ConnectionInterface
     {
         return DB::connection(config('ledgerkit.connection'));
+    }
+
+    /**
+     * @throws IdempotencyConflictException
+     */
+    private function replay(Entry $existing, string $attemptedFingerprint): PostedEntry
+    {
+        $key = (string) $existing->idempotency_key;
+        $storedFingerprint = (string) $existing->idempotency_fingerprint;
+
+        if (! hash_equals($storedFingerprint, $attemptedFingerprint)) {
+            Log::warning('ledger.idempotency_conflict', [
+                'idempotency_key' => $key,
+                'stored_fingerprint' => $storedFingerprint,
+                'attempted_fingerprint' => $attemptedFingerprint,
+            ]);
+
+            throw IdempotencyConflictException::forKey($key, $storedFingerprint, $attemptedFingerprint);
+        }
+
+        Log::info('ledger.entry_replayed', [
+            'entry_id' => $existing->id,
+            'idempotency_key' => $key,
+        ]);
+
+        return new PostedEntry($existing, $existing->postings()->get(), true);
     }
 
     private function isUniqueViolation(QueryException $e): bool

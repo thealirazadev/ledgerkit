@@ -55,6 +55,20 @@ $same = Ledger::account('assets.cash'); // throws UnknownAccountException if the
 ```
 
 ```php
+$result = Ledger::entry()
+    ->debit('assets.cash', 10_000)           // +100.00 USD, minor units or '100.00'
+    ->credit('income.subscriptions', 10_000)
+    ->describe('invoice 4411 paid')
+    ->externalRef('invoice:4411')
+    ->withIdempotencyKey('invoice-4411-payment')
+    ->post();
+
+$result->entry;     // the stored Entry (ULID id)
+$result->postings;  // its Postings
+$result->replayed;  // true when a retry with the same key and lines returned the first entry
+```
+
+```php
 Ledger::balance('assets.cash');                                  // signed minor units, debit positive
 Ledger::balanceAsOf('assets.cash', new DateTimeImmutable('2026-01-31 23:59:59'));
 ```
@@ -88,10 +102,12 @@ php artisan ledger:verify --account=assets.cash  # limit the snapshot pass to on
 Work in progress. Implemented today: the package skeleton and service provider, the
 constraint-hardened schema for PostgreSQL and MySQL (accounts, entries, postings, balance
 snapshots), account creation and lookup (code, type and currency are write once), the
-validating entry draft builder (it compiles a balanced entry into rows but cannot post them yet),
-the read-only `ledger:verify` command, and on PostgreSQL the engine-level triggers: entries and
-postings reject UPDATE and DELETE, and an entry that does not balance (or has fewer than two
-postings) is aborted at commit whoever wrote it. The posting transaction, the MySQL immutability
-triggers, idempotent replay, transfers, reversal, balance queries, the snapshot builder and the
-`ledger:demo` and `ledger:snapshot` commands are specified in `docs/architecture.md` and
-`docs/api-contracts.md` and not built yet; those two commands are not registered until they exist.
+validating entry draft and `post()`, which writes an entry and its postings in one transaction
+with idempotency keys (a retry with the same lines is replayed, changed lines are an
+`idempotency_conflict`), current and as-of balance queries, the snapshot builder and
+`ledger:snapshot`, the read-only `ledger:verify` command, read-only `Entry` and `Posting`
+models, and on PostgreSQL the engine-level triggers: entries and postings reject UPDATE and
+DELETE, and an entry that does not balance (or has fewer than two postings) is aborted at commit
+whoever wrote it. The MySQL immutability triggers, transfers, reversal and `ledger:demo` are
+specified in `docs/architecture.md` and `docs/api-contracts.md` and not built yet; `ledger:demo`
+is not registered until it exists.

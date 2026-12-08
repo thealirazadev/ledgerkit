@@ -2,15 +2,19 @@
 
 namespace LedgerKit;
 
+use Closure;
 use DateTimeInterface;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use LedgerKit\Exceptions\AlreadyReversedException;
+use LedgerKit\Exceptions\CurrencyMismatchException;
 use LedgerKit\Exceptions\IdempotencyConflictException;
 use LedgerKit\Exceptions\InvalidAccountException;
 use LedgerKit\Exceptions\InvalidAmountException;
+use LedgerKit\Exceptions\InvalidEntryException;
 use LedgerKit\Exceptions\UnbalancedEntryException;
 use LedgerKit\Exceptions\UnknownAccountException;
 use LedgerKit\Models\Account;
@@ -81,7 +85,7 @@ class LedgerService
      * @internal Use EntryDraft::post().
      *
      * @throws UnbalancedEntryException|InvalidAmountException|UnknownAccountException
-     * @throws IdempotencyConflictException
+     * @throws IdempotencyConflictException|AlreadyReversedException
      */
     public function post(EntryDraft $draft): PostedEntry
     {
@@ -94,14 +98,22 @@ class LedgerService
                 $connection->table('ledger_postings')->insert($rows['postings']);
             });
         } catch (QueryException $e) {
+            if (! $this->isUniqueViolation($e)) {
+                throw $e;
+            }
+
+            // Two unique indexes can refuse an entry; re-read to tell which.
             $key = $rows['entry']['idempotency_key'];
+            $existing = $key === null ? null : Entry::query()->where('idempotency_key', $key)->first();
 
-            if ($key !== null && $this->isUniqueViolation($e)) {
-                $existing = Entry::query()->where('idempotency_key', $key)->first();
+            if ($existing !== null) {
+                return $this->replay($existing, $rows['entry']['idempotency_fingerprint']);
+            }
 
-                if ($existing !== null) {
-                    return $this->replay($existing, $rows['entry']['idempotency_fingerprint']);
-                }
+            $reversed = $rows['entry']['reverses_entry_id'];
+
+            if ($reversed !== null && Entry::query()->where('reverses_entry_id', $reversed)->exists()) {
+                throw AlreadyReversedException::forEntry($reversed, $e);
             }
 
             throw $e;
@@ -139,6 +151,118 @@ class LedgerService
         }
 
         return $account;
+    }
+
+    /**
+     * Moves $amount from one account to another as a two-line entry: a credit
+     * to $from and a debit to $to. Both accounts must hold the same currency.
+     * Idempotency works exactly as for post().
+     *
+     * @param  int|string  $amount  Positive minor units or an exact decimal string.
+     *
+     * @throws CurrencyMismatchException|InvalidAmountException|UnknownAccountException
+     * @throws IdempotencyConflictException|InvalidEntryException
+     */
+    public function transfer(
+        Account|string $from,
+        Account|string $to,
+        int|string $amount,
+        ?string $description = null,
+        ?string $externalRef = null,
+        ?string $actor = null,
+        ?string $idempotencyKey = null,
+    ): PostedEntry {
+        return $this->transferDraft($from, $to, $amount, $description, $externalRef, $actor, $idempotencyKey)->post();
+    }
+
+    /**
+     * transfer() under a row lock on the $from account: $guard receives the
+     * account's balance as it stands under the lock and throws to refuse the
+     * transfer, which rolls everything back and propagates unchanged.
+     *
+     * The lock is cooperative. It serializes every caller of this method (and
+     * the snapshot builder) on the same account, not lock-free post() or
+     * transfer() calls, so every debit that must respect a floor has to come
+     * through here.
+     *
+     * A retry whose idempotency key is already stored is replayed without
+     * calling the guard: the money moved on the first call, and the balance
+     * now reflects it.
+     *
+     * @param  int|string  $amount  Positive minor units or an exact decimal string.
+     * @param  Closure(int): void  $guard
+     *
+     * @throws CurrencyMismatchException|InvalidAmountException|UnknownAccountException
+     * @throws IdempotencyConflictException|InvalidEntryException
+     */
+    public function transferGuarded(
+        Account|string $from,
+        Account|string $to,
+        int|string $amount,
+        Closure $guard,
+        ?string $description = null,
+        ?string $externalRef = null,
+        ?string $actor = null,
+        ?string $idempotencyKey = null,
+    ): PostedEntry {
+        $from = $this->resolveAccount($from);
+        $draft = $this->transferDraft($from, $to, $amount, $description, $externalRef, $actor, $idempotencyKey);
+        $connection = $this->connection();
+
+        return $connection->transaction(function () use ($connection, $from, $draft, $guard, $idempotencyKey): PostedEntry {
+            $connection->table('ledger_accounts')->where('id', $from->id)->lockForUpdate()->value('id');
+
+            $replay = $idempotencyKey !== null
+                && Entry::query()->where('idempotency_key', $idempotencyKey)->exists();
+
+            if (! $replay) {
+                $guard($this->balance($from));
+            }
+
+            return $draft->post();
+        });
+    }
+
+    /**
+     * Posts a new entry that negates every posting of $entry and records which
+     * entry it reverses. The original is never touched. The unique index on
+     * reverses_entry_id allows one reversal per entry, also under a race; a
+     * reversal can itself be reversed, which restores the original effect.
+     *
+     * @throws AlreadyReversedException|InvalidEntryException
+     */
+    public function reverse(Entry|string $entry, ?string $description = null, ?string $actor = null): PostedEntry
+    {
+        $original = $this->resolveEntry($entry);
+
+        if (Entry::query()->where('reverses_entry_id', $original->id)->exists()) {
+            throw AlreadyReversedException::forEntry($original->id);
+        }
+
+        $postings = $original->postings()->get();
+        $accounts = Account::query()->whereIn('id', $postings->pluck('account_id')->unique()->all())->get()->keyBy('id');
+
+        $draft = $this->entry()
+            ->describe($description ?? "reversal of {$original->id}")
+            ->reversing($original->id);
+
+        if ($actor !== null) {
+            $draft = $draft->actor($actor);
+        }
+
+        foreach ($postings as $posting) {
+            // A debit of the negated amount stores exactly -amount.
+            $draft = $draft->debit($accounts[$posting->account_id], -$posting->amount);
+        }
+
+        $result = $draft->post();
+
+        Log::info('ledger.entry_reversed', [
+            'entry_id' => $original->id,
+            'reversal_entry_id' => $result->entry->id,
+        ]);
+
+        return $result;
     }
 
     /**
@@ -221,6 +345,57 @@ class LedgerService
     public function connection(): ConnectionInterface
     {
         return DB::connection(config('ledgerkit.connection'));
+    }
+
+    /**
+     * @throws CurrencyMismatchException|InvalidAmountException|UnknownAccountException|InvalidEntryException
+     */
+    private function transferDraft(
+        Account|string $from,
+        Account|string $to,
+        int|string $amount,
+        ?string $description,
+        ?string $externalRef,
+        ?string $actor,
+        ?string $idempotencyKey,
+    ): EntryDraft {
+        $from = $this->resolveAccount($from);
+        $to = $this->resolveAccount($to);
+
+        if ($from->currency !== $to->currency) {
+            throw CurrencyMismatchException::transfer($from->code, $from->currency, $to->code, $to->currency);
+        }
+
+        // A negative amount would silently move money the other way.
+        if ((is_int($amount) && $amount < 0) || (is_string($amount) && str_starts_with($amount, '-'))) {
+            throw InvalidAmountException::negativeTransfer($from->currency);
+        }
+
+        $draft = $this->entry()->credit($from, $amount)->debit($to, $amount);
+
+        foreach (['describe' => $description, 'externalRef' => $externalRef, 'actor' => $actor, 'withIdempotencyKey' => $idempotencyKey] as $method => $value) {
+            if ($value !== null) {
+                $draft = $draft->{$method}($value);
+            }
+        }
+
+        return $draft;
+    }
+
+    /**
+     * @throws InvalidEntryException
+     */
+    private function resolveEntry(Entry|string $entry): Entry
+    {
+        if ($entry instanceof Entry) {
+            if (! $entry->exists) {
+                throw InvalidEntryException::unknownEntry((string) $entry->id);
+            }
+
+            return $entry;
+        }
+
+        return Entry::query()->find($entry) ?? throw InvalidEntryException::unknownEntry($entry);
     }
 
     /**

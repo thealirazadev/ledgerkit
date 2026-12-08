@@ -44,6 +44,14 @@ class InvalidAmountException extends LedgerException
         );
     }
 
+    public static function negativeTransfer(string $currency): self
+    {
+        return new self(
+            'A transfer amount must be positive; swap the from and to accounts to move money the other way.',
+            ['currency' => $currency, 'reason' => 'negative']
+        );
+    }
+
     public function errorCode(): string
     {
         return 'invalid_amount';

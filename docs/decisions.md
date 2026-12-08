@@ -2,8 +2,7 @@
 
 This file records the engineering decisions behind ledgerkit that the code in this repository
 already reflects, with the reason for each and the bugs or edge cases that shaped them. The
-remaining parts of the design (transfers, reversal, the MySQL immutability triggers and
-`ledger:demo`) are specified in `docs/architecture.md` and `docs/api-contracts.md`.
+remaining parts of the design (the MySQL immutability triggers and `ledger:demo`) are specified in `docs/architecture.md` and `docs/api-contracts.md`.
 
 ## 1. Amounts are signed integers, debit positive
 
@@ -152,3 +151,24 @@ description, actor, external ref and `posted_at` do not count: a webhook retried
 with a fresh timestamp is still the same payment. Inside a caller's transaction Laravel runs the
 write in a savepoint, so a replay rolls back only the failed insert and the caller's transaction
 stays usable on PostgreSQL, where any error would otherwise abort the whole transaction.
+
+## 15. Transfers, guarded transfers and reversals are drafts like any other
+
+`transfer()` builds `credit $from / debit $to` and posts it through the same path as any entry,
+so validation, idempotency and the database invariants are shared, not re-implemented. Both
+accounts are resolved and their currencies compared first (`currency_mismatch`). A negative
+amount is refused: on a plain draft a negative debit is how a reversal negates a line, but in a
+transfer it would quietly move money from `$to` to `$from`, and a guard checking `$from`'s
+balance would approve a move it never looked at.
+
+`transferGuarded()` resolves and validates everything before it opens its transaction, then
+takes `SELECT ... FOR UPDATE` on the source account row (the same lock the snapshot builder
+takes), reads the balance under it, calls the guard, and posts. A retry whose idempotency key is
+already stored skips the guard and replays: the first call already spent the balance, so asking
+the guard again would refuse a transfer that has in fact happened.
+
+`reverse()` refuses an entry that already has a reversal before building anything, and a
+racing caller that passes that read still loses on the unique `reverses_entry_id` index, where
+`post()` re-reads which unique index refused the insert and raises `already_reversed`. The
+reversal is a draft whose lines debit each original account by the negated amount, so it is
+balanced by construction, and reversing a reversal restores the original effect.

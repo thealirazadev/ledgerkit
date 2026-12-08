@@ -69,6 +69,19 @@ $result->replayed;  // true when a retry with the same key and lines returned th
 ```
 
 ```php
+Ledger::transfer('wallet.user42', 'wallet.user77', 2_500, idempotencyKey: 'tip-9081');
+
+// Locks the source account row, hands the guard its balance, posts only if the guard returns.
+Ledger::transferGuarded('wallet.user42', 'fees.platform', 500, guard: function (int $balance) {
+    if ($balance < 500) {
+        throw new InsufficientFunds;   // your own exception; nothing is written
+    }
+});
+
+Ledger::reverse($result->entry);   // negated copy of every posting; at most once per entry
+```
+
+```php
 Ledger::balance('assets.cash');                                  // signed minor units, debit positive
 Ledger::balanceAsOf('assets.cash', new DateTimeImmutable('2026-01-31 23:59:59'));
 ```
@@ -104,10 +117,10 @@ constraint-hardened schema for PostgreSQL and MySQL (accounts, entries, postings
 snapshots), account creation and lookup (code, type and currency are write once), the
 validating entry draft and `post()`, which writes an entry and its postings in one transaction
 with idempotency keys (a retry with the same lines is replayed, changed lines are an
-`idempotency_conflict`), current and as-of balance queries, the snapshot builder and
-`ledger:snapshot`, the read-only `ledger:verify` command, read-only `Entry` and `Posting`
-models, and on PostgreSQL the engine-level triggers: entries and postings reject UPDATE and
-DELETE, and an entry that does not balance (or has fewer than two postings) is aborted at commit
-whoever wrote it. The MySQL immutability triggers, transfers, reversal and `ledger:demo` are
-specified in `docs/architecture.md` and `docs/api-contracts.md` and not built yet; `ledger:demo`
-is not registered until it exists.
+`idempotency_conflict`), `transfer()`, `transferGuarded()` and `reverse()`, current and as-of
+balance queries, the snapshot builder and `ledger:snapshot`, the read-only `ledger:verify`
+command, read-only `Entry` and `Posting` models, and on PostgreSQL the engine-level triggers:
+entries and postings reject UPDATE and DELETE, and an entry that does not balance (or has fewer
+than two postings) is aborted at commit whoever wrote it. The MySQL immutability triggers and
+`ledger:demo` are specified in `docs/architecture.md` and `docs/api-contracts.md` and not built
+yet; `ledger:demo` is not registered until it exists.

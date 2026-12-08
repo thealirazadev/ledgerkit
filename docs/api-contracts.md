@@ -1,9 +1,8 @@
 # API Contracts - ledgerkit
 
-Status: of the contract below, `createAccount()`, `account()`, the `EntryDraft` metadata and
-line methods, `post()` with idempotency keys, `PostedEntry`, the exceptions, `balance()`,
-`balanceAsOf()`, `SnapshotBuilder`, `ledger:snapshot` and `ledger:verify` are implemented.
-Transfers, reversal and `ledger:demo` are specified here and not built yet.
+Status: everything below is implemented except `ledger:demo`, which is specified here and not
+built yet. On MySQL the engine-level immutability triggers behind the read models are not built
+yet either (see `docs/architecture.md`).
 
 ledgerkit has no HTTP surface. Its contracts are three things, fixed here before any code is
 written: the **PHP public API** (the `Ledger` facade, result objects, and exceptions), the
@@ -34,7 +33,7 @@ Commands print the same taxonomy as `error [<code>]: <message>` on stderr and ex
 | `errorCode()` | Exception | When |
 |---|---|---|
 | `unbalanced_entry` | `UnbalancedEntryException` | Per-currency posting sums are not all zero, or fewer than 2 lines. |
-| `invalid_amount` | `InvalidAmountException` | Zero amount, float input, non-integer string, or sub-minor-unit precision. |
+| `invalid_amount` | `InvalidAmountException` | Zero amount, float input, non-integer string, sub-minor-unit precision, or a negative transfer amount. |
 | `unknown_account` | `UnknownAccountException` | Account code or id does not resolve. |
 | `currency_mismatch` | `CurrencyMismatchException` | Line currency differs from account currency, or transfer across currencies. |
 | `idempotency_conflict` | `IdempotencyConflictException` | Same idempotency key, different economic content. |
@@ -133,7 +132,9 @@ Ledger::transfer(
 ```
 
 Builds the two-line entry `credit $from / debit $to`. Both accounts must share a currency, else
-`currency_mismatch`. Identical idempotency semantics to `post()`.
+`currency_mismatch`. The amount must be positive (`invalid_amount` with reason `negative`
+otherwise): to move money the other way, swap the accounts. Identical idempotency semantics to
+`post()`.
 
 ```php
 Ledger::transfer('wallet.user42', 'wallet.user77', 2_500, idempotencyKey: 'tip-9081');
@@ -164,6 +165,9 @@ Ledger::transferGuarded('wallet.user42', 'fees.platform', 500,
     },
 );
 ```
+
+A retry whose idempotency key is already stored is replayed without calling the guard: the
+money moved on the first call, so the balance the guard would see already reflects it.
 
 **Contract**: the lock serializes only writers that take it. Every debit of an account that must
 respect a floor has to go through `transferGuarded` (or take the same lock); lock-free `post()`

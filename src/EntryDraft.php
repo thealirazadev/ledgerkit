@@ -6,6 +6,7 @@ use DateTimeImmutable;
 use DateTimeInterface;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
+use LedgerKit\Exceptions\AlreadyReversedException;
 use LedgerKit\Exceptions\IdempotencyConflictException;
 use LedgerKit\Exceptions\InvalidAmountException;
 use LedgerKit\Exceptions\InvalidEntryException;
@@ -134,7 +135,7 @@ final class EntryDraft
      * transaction.
      *
      * @throws UnbalancedEntryException|InvalidAmountException|UnknownAccountException
-     * @throws IdempotencyConflictException
+     * @throws IdempotencyConflictException|AlreadyReversedException
      */
     public function post(): PostedEntry
     {

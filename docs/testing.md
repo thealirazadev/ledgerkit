@@ -40,9 +40,11 @@ Feature:
   sequential and concurrent.
 - Idempotency: sequential replay, concurrent race, conflict on changed lines, key length
   bounds.
-- Transfers: happy path, currency mismatch, guarded serialization, guard exception rollback.
+- Transfers: happy path, currency mismatch, guarded serialization, guard exception rollback,
+  opposite-direction guarded transfers not blocking each other (PostgreSQL).
 - Balances and snapshots: current/as-of correctness, snapshot + tail = full recomputation
-  across interleaved writes, safety window, builder idempotence and locking, min_tail.
+  across interleaved writes, safety window, builder idempotence and locking (including waiting
+  for an open transaction that already posted into the account), min_tail.
 - Commands: demo end to end (`--yes`), verify clean and planted-corruption exits, snapshot
   command output and flags.
 

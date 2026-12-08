@@ -162,8 +162,15 @@ transfer it would quietly move money from `$to` to `$from`, and a guard checking
 balance would approve a move it never looked at.
 
 `transferGuarded()` resolves and validates everything before it opens its transaction, then
-takes `SELECT ... FOR UPDATE` on the source account row (the same lock the snapshot builder
-takes), reads the balance under it, calls the guard, and posts. A retry whose idempotency key is
+locks the source account row (the snapshot builder's lock on that row conflicts with it), reads
+the balance under it, calls the guard, and posts. On PostgreSQL the lock is `FOR NO KEY UPDATE`, not
+`FOR UPDATE`: every posting insert takes a `KEY SHARE` lock on its account through the foreign
+key, and `FOR UPDATE` blocks it, so a guarded transfer from A to B and one from B to A at the
+same moment deadlocked and one of them failed. `FOR NO KEY UPDATE` still serializes guarded
+transfers of one account, and against snapshot builds. MySQL has no such mode: its foreign key
+check takes a shared lock that `FOR UPDATE` blocks, so opposite guarded transfers can still
+deadlock there, and one surfaces as the driver's deadlock error (retry-safe with an idempotency
+key). A retry whose idempotency key is
 already stored skips the guard and replays: the first call already spent the balance, so asking
 the guard again would refuse a transfer that has in fact happened.
 

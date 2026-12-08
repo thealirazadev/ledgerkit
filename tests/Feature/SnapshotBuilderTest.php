@@ -203,3 +203,43 @@ it('waits on the account row lock held by another connection', function () {
 
     expect($this->builder->build($this->cash)?->balance)->toBe(1_000);
 });
+
+it('waits for an open transaction that already posted into the account', function () {
+    settledEntry([[$this->cash, 1_000], [$this->revenue, -1_000]]);
+
+    $name = config('ledgerkit.connection');
+    config(["database.connections.{$name}_competitor" => config("database.connections.{$name}")]);
+    $competitor = DB::connection("{$name}_competitor");
+    $main = DB::connection($name);
+    $pgsql = $main->getDriverName() === 'pgsql';
+
+    // A writer that posted into the account long enough ago to pass the
+    // safety window, and has not committed. Its insert holds a key share lock
+    // on the account row through the foreign key; the builder's row lock must
+    // wait for it, or the boundary could pass over its posting for good.
+    $competitor->beginTransaction();
+    $createdAt = now()->subHour()->format('Y-m-d H:i:s');
+    $entryId = (string) Str::ulid();
+    $competitor->table('ledger_entries')->insert(['id' => $entryId, 'posted_at' => $createdAt, 'created_at' => $createdAt]);
+    foreach ([[$this->cash, 500], [$this->revenue, -500]] as [$account, $amount]) {
+        $competitor->table('ledger_postings')->insert([
+            'entry_id' => $entryId,
+            'account_id' => $account->id,
+            'currency' => $account->currency,
+            'amount' => $amount,
+            'posted_at' => $createdAt,
+            'created_at' => $createdAt,
+        ]);
+    }
+
+    $main->statement($pgsql ? "SET lock_timeout = '200ms'" : 'SET SESSION innodb_lock_wait_timeout = 1');
+
+    try {
+        expect(fn () => $this->builder->build($this->cash))->toThrow(PDOException::class);
+    } finally {
+        $main->statement($pgsql ? 'SET lock_timeout = 0' : 'SET SESSION innodb_lock_wait_timeout = 50');
+        $competitor->commit();
+    }
+
+    expect($this->builder->build($this->cash)?->balance)->toBe(1_500);
+});

@@ -152,8 +152,8 @@ Ledger::transferGuarded(
 ): PostedEntry;
 ```
 
-Inside one transaction: locks the `$from` account row (`SELECT ... FOR UPDATE`), computes the
-full balance under the lock, calls `$guard($balance)`, and posts only if the guard returns. A
+Inside one transaction: locks the `$from` account row (`SELECT ... FOR NO KEY UPDATE` on
+PostgreSQL, `FOR UPDATE` on MySQL), computes the full balance under the lock, calls `$guard($balance)`, and posts only if the guard returns. A
 guard throw rolls everything back and propagates unchanged.
 
 ```php

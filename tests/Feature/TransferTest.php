@@ -154,7 +154,8 @@ it('locks the source account row before reading the balance', function () {
 
     Ledger::transferGuarded('wallet.user42', 'wallet.user77', 500, floorAt(500));
 
-    $lock = collect($statements)->search(fn (string $sql) => str_contains($sql, 'ledger_accounts') && str_contains($sql, 'for update'));
+    $lock = collect($statements)->search(fn (string $sql) => str_contains($sql, 'ledger_accounts')
+        && (str_contains($sql, 'for update') || str_contains($sql, 'for no key update')));
     $sum = collect($statements)->search(fn (string $sql) => str_contains($sql, 'sum(amount)'));
 
     expect($lock)->not->toBeFalse()
@@ -187,3 +188,37 @@ it('checks currencies before taking the lock or calling the guard', function () 
 
     expect($called)->toBeFalse();
 });
+
+it('lets a guarded transfer into an account through while that account guards its own transfer', function () {
+    walletAccounts();
+    fund('wallet.user42', 1_000);
+    fund('wallet.user77', 1_000);
+
+    $name = config('ledgerkit.connection');
+    config(["database.connections.{$name}_competitor" => config("database.connections.{$name}")]);
+    $competitor = DB::connection("{$name}_competitor");
+    $pgsql = $competitor->getDriverName() === 'pgsql';
+
+    // While user77's guard runs, its account row lock is held. Another
+    // connection sends user42's money to user77 at that moment: its posting
+    // insert must not wait on user77's lock, or two transfers in opposite
+    // directions wait on each other and one dies as a deadlock.
+    Ledger::transferGuarded('wallet.user77', 'wallet.user42', 300,
+        function () use ($name, $competitor, $pgsql): void {
+            config(['ledgerkit.connection' => "{$name}_competitor"]);
+            $competitor->statement($pgsql ? "SET lock_timeout = '500ms'" : 'SET SESSION innodb_lock_wait_timeout = 1');
+
+            try {
+                Ledger::transferGuarded('wallet.user42', 'wallet.user77', 200, floorAt(200));
+            } finally {
+                $competitor->statement($pgsql ? 'SET lock_timeout = 0' : 'SET SESSION innodb_lock_wait_timeout = 50');
+                config(['ledgerkit.connection' => $name]);
+            }
+        });
+
+    expect(Ledger::balance('wallet.user42'))->toBe(1_100)
+        ->and(Ledger::balance('wallet.user77'))->toBe(900);
+})->skip(
+    fn () => DB::connection(config('ledgerkit.connection'))->getDriverName() === 'mysql',
+    'MySQL foreign key checks take a shared lock that FOR UPDATE blocks; there is no weaker exclusive mode.'
+);

@@ -210,7 +210,21 @@ class LedgerService
         $connection = $this->connection();
 
         return $connection->transaction(function () use ($connection, $from, $draft, $guard, $idempotencyKey): PostedEntry {
-            $connection->table('ledger_accounts')->where('id', $from->id)->lockForUpdate()->value('id');
+            // FOR NO KEY UPDATE on PostgreSQL, not FOR UPDATE: every posting
+            // insert takes a KEY SHARE lock on its account through the foreign
+            // key, and FOR UPDATE blocks it, so a guarded transfer from A to B
+            // and one from B to A deadlocked. FOR NO KEY UPDATE still conflicts
+            // with itself and with the snapshot builder's FOR UPDATE, so both
+            // stay serialized on this account. MySQL has no such mode.
+            $lock = $connection->table('ledger_accounts')->where('id', $from->id);
+
+            if ($connection->getDriverName() === 'pgsql') {
+                $lock->lock('for no key update');
+            } else {
+                $lock->lockForUpdate();
+            }
+
+            $lock->value('id');
 
             $replay = $idempotencyKey !== null
                 && Entry::query()->where('idempotency_key', $idempotencyKey)->exists();

@@ -52,8 +52,12 @@ class SnapshotBuilder
         $connection = $this->ledger->connection();
 
         return $connection->transaction(function () use ($account, $connection, $ignoreMinTail) {
-            // Serializes concurrent builds of one account (and anything else
-            // that takes the same account row lock) without blocking readers.
+            // Serializes concurrent builds of one account (and guarded
+            // transfers from it) without blocking readers. FOR UPDATE, unlike
+            // transferGuarded's FOR NO KEY UPDATE on PostgreSQL, also waits for
+            // every open transaction that already inserted a posting into the
+            // account (each holds a KEY SHARE lock on the row until it ends),
+            // so such a posting is committed before the boundary is chosen.
             $connection->table('ledger_accounts')->where('id', $account->id)->lockForUpdate()->value('id');
 
             $previous = BalanceSnapshot::query()

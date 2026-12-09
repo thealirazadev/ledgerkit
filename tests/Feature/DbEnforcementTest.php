@@ -190,7 +190,8 @@ it('indexes postings by entry for the commit-time check', function () {
 });
 
 it('removes its triggers and functions on rollback and reapplies cleanly', function () {
-    $this->artisan('migrate:rollback', ['--step' => 1])->assertExitCode(0);
+    // Two steps: the binary idempotency key migration, then the triggers.
+    $this->artisan('migrate:rollback', ['--step' => 2])->assertExitCode(0);
 
     $functions = fn () => collect(DB::select(
         "SELECT proname FROM pg_proc WHERE proname LIKE 'ledger\\_%'"

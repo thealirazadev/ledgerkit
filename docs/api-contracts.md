@@ -113,6 +113,8 @@ Semantics:
   currency lines in any order) returns the original entry with `replayed = true`; changed
   content throws `idempotency_conflict`. Description, actor, external_ref, and posted_at are
   **not** part of the fingerprint.
+- Keys are compared exactly, byte for byte, on both engines: `abc`, `ABC` and `abc ` are three
+  different keys.
 
 Throws: `unbalanced_entry`, `invalid_amount`, `unknown_account`, `currency_mismatch`,
 `idempotency_conflict`.

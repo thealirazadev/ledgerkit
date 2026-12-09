@@ -47,6 +47,13 @@ Edge case found on MySQL: string comparison there is case insensitive by default
 `CAST(currency AS BINARY) = CAST(UPPER(currency) AS BINARY)`. PostgreSQL keeps the plain
 `~ '^[A-Z]{3}$'`.
 
+The same collation made idempotency keys collide on MySQL: the unique index and the replay
+lookup treated `abc`, `ABC` and `abc ` as one key, so a post could replay, or conflict with,
+another caller's entry. `0006_make_ledger_idempotency_key_binary.php` turns the column into
+`VARBINARY(764)` on MySQL (191 characters of up to 4 bytes). `utf8mb4_bin` was not enough: it is
+case sensitive but still ignores trailing spaces. PostgreSQL already compares text exactly, so
+the migration is a no-op there.
+
 ## 5. Unique indexes decide races, not reads
 
 Where two concurrent callers could both pass a "does it exist yet" check, the unique index is

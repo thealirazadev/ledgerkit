@@ -111,7 +111,7 @@ account currency" a database guarantee on both engines with no trigger.
 | Field | Type | Notes |
 |---|---|---|
 | id | char(26) ULID PK | safe to expose in the host application |
-| idempotency_key | string(191), nullable, unique | the idempotency guarantee |
+| idempotency_key | string(191), nullable, unique; VARBINARY(764) on MySQL | the idempotency guarantee; compared byte for byte on both engines |
 | idempotency_fingerprint | char(64), nullable | sha256 of canonical lines; set iff key is set |
 | description | string(255), nullable | audit metadata |
 | external_ref | string(191), nullable, indexed | joins back to the caller's domain object |
@@ -302,9 +302,11 @@ database/migrations/
 ├── 0002_create_ledger_entries_table.php   # table + unique key + unique reverses_entry_id
 ├── 0003_create_ledger_postings_table.php  # table + composite FK + CHECK amount <> 0
 ├── 0004_create_ledger_snapshots_table.php
-└── 0005_create_ledger_triggers.php        # per-driver DDL: immutability both engines,
-                                           # deferred balance constraint trigger on pgsql;
-                                           # throws unsupported_driver otherwise
+├── 0005_create_ledger_triggers.php        # per-driver DDL: immutability both engines,
+│                                          # deferred balance constraint trigger on pgsql;
+│                                          # throws unsupported_driver otherwise
+└── 0006_make_ledger_idempotency_key_binary.php  # MySQL: key column to VARBINARY so keys
+                                           # compare exactly; no-op on pgsql
 src/
 ├── LedgerServiceProvider.php              # config, migrations, commands, singleton binding
 ├── Facades/Ledger.php

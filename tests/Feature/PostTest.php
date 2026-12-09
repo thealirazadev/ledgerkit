@@ -198,3 +198,19 @@ it('keeps drafts immutable when a key is added', function () {
         ->and($keyed->idempotencyKey())->toBe('key-1')
         ->and($keyed->compile()['entry']['description'])->toBe('invoice 4411 paid');
 });
+
+it('treats keys that differ only in case or trailing spaces as distinct', function (string $other) {
+    postAccounts();
+
+    $first = invoicePayment('abc')->post();
+    $second = invoicePayment($other, amount: 2_500)->post();
+
+    expect($second->replayed)->toBeFalse()
+        ->and($second->entry->id)->not->toBe($first->entry->id)
+        ->and($second->entry->idempotency_key)->toBe($other)
+        ->and(Entry::query()->count())->toBe(2);
+
+    // A retry of each key still replays its own entry, not the other one.
+    expect(invoicePayment('abc')->post()->entry->id)->toBe($first->entry->id)
+        ->and(invoicePayment($other, amount: 2_500)->post()->entry->id)->toBe($second->entry->id);
+})->with(['upper case' => ['ABC'], 'trailing space' => ['abc ']]);

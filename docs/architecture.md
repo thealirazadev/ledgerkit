@@ -212,7 +212,8 @@ entry's sums from the stored postings. This asymmetry is why PostgreSQL is the p
 
 **Guarded transfer** (`Ledger::transferGuarded($from, $to, $amountMinor, $guard, ...)`):
 1. Inside one transaction: lock the `$from` account row (`FOR NO KEY UPDATE` on PostgreSQL,
-   which does not block posting inserts into the account; `FOR UPDATE` on MySQL), compute the full
+   which does not block posting inserts into the account; `FOR UPDATE` on MySQL, where the
+   posting foreign key locks the `(id, currency)` index entry instead), compute the full
    balance from postings (sees all committed postings plus this transaction's own), call the
    guard closure with it, and post the transfer only if the guard passes.
 2. The lock is **cooperative**: it serializes every writer that uses the guarded path against
@@ -283,7 +284,7 @@ entry's sums from the stored postings. This asymmetry is why PostgreSQL is the p
 | Crash after entry insert, before postings insert | Same transaction, so both roll back; no partial entry can exist. |
 | Concurrent double reversal | Loser hits the `reverses_entry_id` unique index; `AlreadyReversedException`. |
 | Two concurrent guarded transfers from one account | Second blocks on the row lock, then sees the first's postings in its balance read; guard decides with fresh data. |
-| Guarded transfers A to B and B to A at once | PostgreSQL: both proceed, since neither row lock blocks the other's posting insert. MySQL: can deadlock; one gets the driver's deadlock error. |
+| Guarded transfers A to B and B to A at once | Both proceed on both engines, since neither row lock blocks the other's posting insert (PostgreSQL: `FOR NO KEY UPDATE` does not conflict with the foreign key's `KEY SHARE`; MySQL: the foreign key locks the `(id, currency)` index entry, not the primary key row). |
 | Snapshot built while writes are in flight | Safety window keeps the boundary behind any in-flight write; out-of-order sequence commits cannot be silently skipped. |
 | Snapshot corruption (bug, manual meddling) | `ledger:verify` reports account and snapshot id; repair is deleting snapshots (they are cache) and rebuilding; postings are untouched truth. |
 | Unsupported driver (SQLite etc.) | Migrations throw `unsupported_driver` immediately with a clear message; nothing half-applies. |

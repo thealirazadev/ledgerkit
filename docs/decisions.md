@@ -174,10 +174,18 @@ the balance under it, calls the guard, and posts. On PostgreSQL the lock is `FOR
 `FOR UPDATE`: every posting insert takes a `KEY SHARE` lock on its account through the foreign
 key, and `FOR UPDATE` blocks it, so a guarded transfer from A to B and one from B to A at the
 same moment deadlocked and one of them failed. `FOR NO KEY UPDATE` still serializes guarded
-transfers of one account, and against snapshot builds. MySQL has no such mode: its foreign key
-check takes a shared lock that `FOR UPDATE` blocks, so opposite guarded transfers can still
-deadlock there, and one surfaces as the driver's deadlock error (retry-safe with an idempotency
-key). A retry whose idempotency key is
+transfers of one account, and against snapshot builds. MySQL has no such mode and keeps
+`FOR UPDATE`, but does not need one: the postings foreign key references the unique
+`(id, currency)` index, so its shared lock lands on that index entry, not on the primary key row
+`FOR UPDATE` holds, and opposite guarded transfers both proceed there too. A test runs the two
+transfers from two processes at once on both engines.
+
+Locking both accounts in ascending id order was considered as the MySQL fix and not adopted:
+on MySQL 8.0 the deadlock did not reproduce with the current lock (the two-process test passes
+there, and fails with a deadlock on PostgreSQL under plain `FOR UPDATE`, so it does catch one),
+and taking the destination lock as well would make a guarded transfer into an account wait for
+that account's own guarded transfer, which the current design lets through. A retry whose
+idempotency key is
 already stored skips the guard and replays: the first call already spent the balance, so asking
 the guard again would refuse a transfer that has in fact happened.
 

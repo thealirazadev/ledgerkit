@@ -202,7 +202,9 @@ it('lets a guarded transfer into an account through while that account guards it
     // While user77's guard runs, its account row lock is held. Another
     // connection sends user42's money to user77 at that moment: its posting
     // insert must not wait on user77's lock, or two transfers in opposite
-    // directions wait on each other and one dies as a deadlock.
+    // directions wait on each other and one dies as a deadlock. On MySQL the
+    // posting's foreign key check locks the (id, currency) index entry, not
+    // the primary key row that FOR UPDATE holds, so it gets through there too.
     Ledger::transferGuarded('wallet.user77', 'wallet.user42', 300,
         function () use ($name, $competitor, $pgsql): void {
             config(['ledgerkit.connection' => "{$name}_competitor"]);
@@ -218,7 +220,59 @@ it('lets a guarded transfer into an account through while that account guards it
 
     expect(Ledger::balance('wallet.user42'))->toBe(1_100)
         ->and(Ledger::balance('wallet.user77'))->toBe(900);
-})->skip(
-    fn () => DB::connection(config('ledgerkit.connection'))->getDriverName() === 'mysql',
-    'MySQL foreign key checks take a shared lock that FOR UPDATE blocks; there is no weaker exclusive mode.'
-);
+});
+
+it('runs opposite guarded transfers from two connections at once without a deadlock', function () {
+    walletAccounts();
+    fund('wallet.user42', 1_000);
+    fund('wallet.user77', 1_000);
+
+    $name = config('ledgerkit.connection');
+
+    // Each child process opens its own connection; none may be shared
+    // across the fork.
+    DB::purge($name);
+
+    $children = [];
+
+    foreach ([['wallet.user42', 'wallet.user77', 300], ['wallet.user77', 'wallet.user42', 200]] as [$from, $to, $amount]) {
+        $result = tempnam(sys_get_temp_dir(), 'ledgerkit-transfer-');
+        $pid = pcntl_fork();
+
+        if ($pid === 0) {
+            $outcome = 'ok';
+
+            try {
+                // The pause holds each side's row lock until the other side
+                // has taken its own and reached its posting insert, so a lock
+                // order that can deadlock does.
+                Ledger::transferGuarded($from, $to, $amount, function (int $balance) use ($amount): void {
+                    usleep(300_000);
+                    floorAt($amount)($balance);
+                });
+            } catch (Throwable $e) {
+                $outcome = $e::class.': '.$e->getMessage();
+            }
+
+            file_put_contents($result, $outcome);
+            DB::purge($name);
+
+            // Skip PHPUnit's shutdown handlers in the child.
+            posix_kill(getmypid(), SIGKILL);
+        }
+
+        $children[$pid] = $result;
+    }
+
+    $outcomes = [];
+
+    foreach ($children as $pid => $result) {
+        pcntl_waitpid($pid, $status);
+        $outcomes[] = (string) file_get_contents($result);
+        unlink($result);
+    }
+
+    expect($outcomes)->toBe(['ok', 'ok'])
+        ->and(Ledger::balance('wallet.user42'))->toBe(900)
+        ->and(Ledger::balance('wallet.user77'))->toBe(1_100);
+})->skip(! function_exists('pcntl_fork'), 'Needs the pcntl extension to run two processes at once.');

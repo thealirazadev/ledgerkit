@@ -14,7 +14,10 @@
   second database connection in the same process and drive both sides deterministically:
   the idempotency race commits the competing row on connection B before A's insert resolves;
   the guarded-transfer test proves B blocks on A's row lock and then observes A's postings.
-  No timing assumptions, no flaky sleeps.
+  No timing assumptions, no flaky sleeps. The one exception is the opposite guarded transfer
+  test, which forks two processes so both transactions really hold their locks at once; a
+  pause inside each guard only makes the deadlock-prone ordering certain, the test passes
+  regardless of which side finishes first.
 - **Bypass tests use raw SQL on purpose.** DB-enforcement tests (unbalanced commit abort on
   Postgres, trigger rejection of UPDATE/DELETE, composite-FK currency mismatch, CHECK
   violations) issue raw statements deliberately, because their subject is what happens when the
@@ -41,7 +44,8 @@ Feature:
 - Idempotency: sequential replay, concurrent race, conflict on changed lines, key length
   bounds.
 - Transfers: happy path, currency mismatch, guarded serialization, guard exception rollback,
-  opposite-direction guarded transfers not blocking each other (PostgreSQL).
+  opposite-direction guarded transfers not blocking each other, nested on two connections and
+  at once from two processes (both engines; the process test needs `ext-pcntl`).
 - Balances and snapshots: current/as-of correctness, snapshot + tail = full recomputation
   across interleaved writes, safety window, builder idempotence and locking (including waiting
   for an open transaction that already posted into the account), min_tail.

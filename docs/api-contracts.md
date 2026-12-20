@@ -221,7 +221,9 @@ Returns the new snapshot, or null when nothing qualified (tail shorter than
 past the last boundary). Locked, idempotent, append-only; normally invoked via
 `ledger:snapshot`, whose `--force` is `$ignoreMinTail`.
 
-Each build is one short transaction: it takes the account row lock (`SELECT ... FOR UPDATE`),
+Each build is one short transaction: it takes the account row lock (`SELECT ... FOR UPDATE`,
+plus the same lock through the `(id, currency)` index on MySQL, so it waits for writers that
+already posted into the account),
 picks the boundary as the highest posting id of the account created at least
 `snapshot.safety_window_seconds` ago, and appends previous balance + tail sum. The tail count
 compared against `min_tail` is the number of postings between the previous boundary and the

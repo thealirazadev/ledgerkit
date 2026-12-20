@@ -60,6 +60,21 @@ class SnapshotBuilder
             // so such a posting is committed before the boundary is chosen.
             $connection->table('ledger_accounts')->where('id', $account->id)->lockForUpdate()->value('id');
 
+            // MySQL needs a second lock for that wait. A posting insert's
+            // foreign key check share locks the account's entry in the unique
+            // (id, currency) index it references, not the primary key row
+            // locked above, so FOR UPDATE on the primary key alone never waits
+            // for it. Locking through that index entry does. It is taken
+            // after the primary key lock, so guarded transfers still queue on
+            // the primary key first and cannot deadlock against it.
+            if ($connection->getDriverName() === 'mysql') {
+                $connection->select(
+                    'SELECT id FROM ledger_accounts FORCE INDEX (ledger_accounts_id_currency_unique) WHERE id = ? AND currency = ? FOR UPDATE',
+                    [$account->id, $account->currency],
+                    false
+                );
+            }
+
             $previous = BalanceSnapshot::query()
                 ->where('account_id', $account->id)
                 ->orderByDesc('last_posting_id')

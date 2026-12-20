@@ -230,7 +230,10 @@ entry's sums from the stored postings. This asymmetry is why PostgreSQL is the p
 
 **Balance snapshot build** (`SnapshotBuilder::build($account)`):
 1. In a transaction, `SELECT ... FOR UPDATE` the account row: serializes concurrent builds for
-   the same account and the guarded-transfer path, cheaply.
+   the same account and the guarded-transfer path, cheaply, and waits for any open transaction
+   that already inserted a posting into the account. On MySQL that posting's foreign key lock
+   sits on the `(id, currency)` index entry, not the primary key row, so the builder also locks
+   the row through that index (`FORCE INDEX ... FOR UPDATE`), after the primary key lock.
 2. Choose the boundary: `MAX(id)` of the account's postings with
    `created_at <= now() - safety_window` (config `snapshot.safety_window_seconds`, default 300).
    Why not plain `MAX(id)`: sequence ids commit out of order. Transaction A can obtain id 100,

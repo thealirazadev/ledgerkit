@@ -199,7 +199,11 @@ snapshot fixed by the caller's first read, which can predate the row lock: a tra
 connection committed while this one waited was invisible, and the guard approved a debit the
 account could no longer cover. Outside a caller's transaction the first plain read already
 comes after the lock, so it stays lock free there, which keeps the opposite-transfers test free
-of deadlocks. PostgreSQL's default read committed takes a fresh snapshot per statement and
+of deadlocks. Inside one, the shared locks on the account's postings last until the caller
+commits: postings into that account wait for it, and two opposite guarded transfers in two
+callers' transactions at the same moment can deadlock, which MySQL resolves by rolling one of
+them back with error 1213 for the caller to retry. A refused or retried transfer is the price of
+never approving one against a stale balance. PostgreSQL's default read committed takes a fresh snapshot per statement and
 needs neither. The snapshot builder reads the same way in a caller's MySQL transaction: with the
 old snapshot it missed a boundary another connection had just written and failed on the unique
 `(account_id, last_posting_id)` index, or chose a boundary over postings committed while it

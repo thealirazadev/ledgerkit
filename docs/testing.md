@@ -85,11 +85,11 @@ fresh per run.
 ## CI
 
 `.github/workflows/tests.yml` runs on push and pull request to `main` on `ubuntu-24.04`: a
-two-job matrix (`engine: [pgsql, mysql]`, `fail-fast: false`) with a `postgres:15` and a
-`mysql:8` service container, both health-checked. Each job sets up PHP 8.3 with `bcmath`,
-`pdo_pgsql` and `pdo_mysql`, runs `composer install`, then `vendor/bin/pint --test`, then
-`vendor/bin/pest` with `LEDGERKIT_TEST_DB` set to the matrix engine. A change is ready to merge
-only when both jobs are green.
+four-job matrix (`php: ['8.3', '8.4']` by `engine: [pgsql, mysql]`, `fail-fast: false`) with a
+`postgres:15` and a `mysql:8` service container, both health-checked. Each job sets up its PHP
+version with `bcmath`, `pdo_pgsql` and `pdo_mysql`, runs `composer install`, then
+`vendor/bin/pint --test`, then `vendor/bin/pest` with `LEDGERKIT_TEST_DB` set to the matrix
+engine. A change is ready to merge only when every job is green.
 
 ## Definition of "done" for a feature
 

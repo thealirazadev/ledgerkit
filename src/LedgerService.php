@@ -210,7 +210,15 @@ class LedgerService
         $draft = $this->transferDraft($from, $to, $amount, $description, $externalRef, $actor, $idempotencyKey);
         $connection = $this->connection();
 
-        return $connection->transaction(function () use ($connection, $from, $draft, $guard, $idempotencyKey): PostedEntry {
+        // Inside a caller's transaction a plain MySQL read sees the snapshot
+        // fixed by the caller's first read, so the guard would be handed a
+        // balance from before the lock and could approve an overdraft. A
+        // locking read sees what is committed. Outside one, the first plain
+        // read comes after the lock and is already current, and staying lock
+        // free there keeps opposite guarded transfers from deadlocking.
+        $mysqlLockingRead = $connection->getDriverName() === 'mysql' && $connection->transactionLevel() > 0;
+
+        return $connection->transaction(function () use ($connection, $from, $draft, $guard, $idempotencyKey, $mysqlLockingRead): PostedEntry {
             // FOR NO KEY UPDATE on PostgreSQL, not FOR UPDATE: every posting
             // insert takes a KEY SHARE lock on its account through the foreign
             // key, and FOR UPDATE blocks it, so a guarded transfer from A to B
@@ -231,7 +239,7 @@ class LedgerService
                 && $this->committed(Entry::query())->where('idempotency_key', $idempotencyKey)->exists();
 
             if (! $replay) {
-                $guard($this->balance($from));
+                $guard($this->balanceOf($from, $mysqlLockingRead));
             }
 
             return $draft->post();
@@ -292,6 +300,14 @@ class LedgerService
      */
     public function balance(Account|string $account): int
     {
+        return $this->balanceOf($account, false);
+    }
+
+    /**
+     * @throws UnknownAccountException|OverflowException
+     */
+    private function balanceOf(Account|string $account, bool $lockingRead): int
+    {
         $account = $this->resolveAccount($account);
 
         $snapshot = BalanceSnapshot::query()
@@ -302,6 +318,9 @@ class LedgerService
         $tail = $this->connection()->table('ledger_postings')
             ->where('account_id', $account->id)
             ->when($snapshot !== null, fn ($query) => $query->where('id', '>', $snapshot->last_posting_id))
+            // An older snapshot only lengthens the tail, so locking the tail
+            // alone is enough for a current answer.
+            ->when($lockingRead, fn ($query) => $query->sharedLock())
             ->selectRaw('COALESCE(SUM(amount), 0) AS total')
             ->value('total');
 

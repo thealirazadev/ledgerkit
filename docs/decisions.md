@@ -193,6 +193,15 @@ idempotency key is
 already stored skips the guard and replays: the first call already spent the balance, so asking
 the guard again would refuse a transfer that has in fact happened.
 
+On MySQL, inside a caller's transaction, the balance the guard receives comes from a locking
+read of the posting tail. Under MySQL's default repeatable read, a plain read there sees the
+snapshot fixed by the caller's first read, which can predate the row lock: a transfer another
+connection committed while this one waited was invisible, and the guard approved a debit the
+account could no longer cover. Outside a caller's transaction the first plain read already
+comes after the lock, so it stays lock free there, which keeps the opposite-transfers test free
+of deadlocks. PostgreSQL's default read committed takes a fresh snapshot per statement and
+needs neither.
+
 `reverse()` refuses an entry that already has a reversal before building anything, and a
 racing caller that passes that read still loses on the unique `reverses_entry_id` index, where
 `post()` re-reads which unique index refused the insert and raises `already_reversed`. The

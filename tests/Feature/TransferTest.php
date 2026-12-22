@@ -276,3 +276,41 @@ it('runs opposite guarded transfers from two connections at once without a deadl
         ->and(Ledger::balance('wallet.user42'))->toBe(900)
         ->and(Ledger::balance('wallet.user77'))->toBe(1_100);
 })->skip(! function_exists('pcntl_fork'), 'Needs the pcntl extension to run two processes at once.');
+
+it('guards on the committed balance inside a caller transaction that already read it', function () {
+    walletAccounts();
+    fund('wallet.user42', 1_000);
+
+    $name = config('ledgerkit.connection');
+    config(["database.connections.{$name}_competitor" => config("database.connections.{$name}")]);
+    $seen = null;
+    $refused = false;
+
+    try {
+        DB::connection($name)->transaction(function () use ($name, &$seen): void {
+            // The first read fixes the transaction's snapshot on MySQL.
+            expect(Ledger::balance('wallet.user42'))->toBe(1_000);
+
+            // Another connection spends most of the money and commits.
+            config(['ledgerkit.connection' => "{$name}_competitor"]);
+
+            try {
+                Ledger::transferGuarded('wallet.user42', 'wallet.user77', 800, floorAt(800));
+            } finally {
+                config(['ledgerkit.connection' => $name]);
+            }
+
+            Ledger::transferGuarded('wallet.user42', 'wallet.user77', 800, function (int $balance) use (&$seen): void {
+                $seen = $balance;
+                floorAt(800)($balance);
+            });
+        });
+    } catch (InsufficientFundsForTest) {
+        $refused = true;
+    }
+
+    expect($seen)->toBe(200)
+        ->and($refused)->toBeTrue()
+        ->and(Ledger::balance('wallet.user42'))->toBe(200)
+        ->and(Ledger::balance('wallet.user77'))->toBe(800);
+});

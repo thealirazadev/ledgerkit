@@ -155,6 +155,15 @@ it('exits with a usage error for an unknown account', function () {
         ->assertExitCode(2);
 });
 
+it('refuses an account code spelled differently, the same on every engine', function () {
+    verifyAccounts();
+
+    // MySQL's default collation would otherwise match it to cash.main.
+    $this->artisan('ledger:verify', ['--account' => 'CASH.MAIN '])
+        ->expectsOutputToContain('error [unknown_account]')
+        ->assertExitCode(2);
+});
+
 it('writes nothing', function () {
     [$cash, $revenue] = verifyAccounts();
 

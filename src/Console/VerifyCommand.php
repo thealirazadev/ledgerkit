@@ -5,9 +5,9 @@ namespace LedgerKit\Console;
 use Illuminate\Console\Command;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\JoinClause;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use LedgerKit\Exceptions\UnknownAccountException;
+use LedgerKit\LedgerService;
 
 class VerifyCommand extends Command
 {
@@ -17,9 +17,9 @@ class VerifyCommand extends Command
 
     protected $description = 'Re-prove ledger invariants from the stored postings';
 
-    public function handle(): int
+    public function handle(LedgerService $ledger): int
     {
-        $connection = DB::connection(config('ledgerkit.connection'));
+        $connection = $ledger->connection();
 
         $this->line("connection: {$connection->getName()} ({$connection->getDatabaseName()})");
 
@@ -27,10 +27,12 @@ class VerifyCommand extends Command
         $code = $this->option('account');
 
         if ($code !== null) {
-            $accountId = $connection->table('ledger_accounts')->where('code', $code)->value('id');
-
-            if ($accountId === null) {
-                $e = UnknownAccountException::forCode((string) $code);
+            // Through the ledger, not a raw lookup: MySQL's default collation
+            // ignores case and trailing spaces, so a raw lookup would accept
+            // 'CASH.MAIN ' there and refuse it on PostgreSQL.
+            try {
+                $accountId = $ledger->account((string) $code)->id;
+            } catch (UnknownAccountException $e) {
                 $this->getOutput()->getErrorStyle()->writeln("error [{$e->errorCode()}]: {$e->getMessage()}");
 
                 return self::USAGE_ERROR;

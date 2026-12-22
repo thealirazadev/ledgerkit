@@ -188,6 +188,32 @@ it('replays inside a caller transaction without breaking it', function () {
         ->and(Ledger::balance('cash.eur'))->toBe(100);
 });
 
+it('replays a key another connection committed after the caller transaction first read', function () {
+    postAccounts();
+
+    $name = config('ledgerkit.connection');
+    config(["database.connections.{$name}_competitor" => config("database.connections.{$name}")]);
+
+    $retry = DB::connection($name)->transaction(function () use ($name) {
+        // The first read fixes the transaction's snapshot on MySQL.
+        expect(Entry::query()->count())->toBe(0);
+
+        config(['ledgerkit.connection' => "{$name}_competitor"]);
+
+        try {
+            invoicePayment('key-1')->post();
+        } finally {
+            config(['ledgerkit.connection' => $name]);
+        }
+
+        return invoicePayment('key-1')->post();
+    });
+
+    expect($retry->replayed)->toBeTrue()
+        ->and($retry->postings)->toHaveCount(2)
+        ->and(Entry::query()->count())->toBe(1);
+});
+
 it('keeps drafts immutable when a key is added', function () {
     postAccounts();
 

@@ -157,7 +157,11 @@ The fingerprint is a sha256 over the sorted `account_id:currency:amount` lines, 
 description, actor, external ref and `posted_at` do not count: a webhook retried a minute later
 with a fresh timestamp is still the same payment. Inside a caller's transaction Laravel runs the
 write in a savepoint, so a replay rolls back only the failed insert and the caller's transaction
-stays usable on PostgreSQL, where any error would otherwise abort the whole transaction.
+stays usable on PostgreSQL, where any error would otherwise abort the whole transaction. On MySQL
+the re-reads after a unique violation are locking reads: under its default repeatable read, a
+plain read inside a caller's transaction that has already read sees that earlier snapshot, so it missed
+an entry another connection committed since, and surfaced the raw duplicate-key error instead of
+the replay.
 
 ## 15. Transfers, guarded transfers and reversals are drafts like any other
 

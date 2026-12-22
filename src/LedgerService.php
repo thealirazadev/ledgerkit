@@ -5,6 +5,7 @@ namespace LedgerKit;
 use Closure;
 use DateTimeInterface;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -104,7 +105,7 @@ class LedgerService
 
             // Two unique indexes can refuse an entry; re-read to tell which.
             $key = $rows['entry']['idempotency_key'];
-            $existing = $key === null ? null : Entry::query()->where('idempotency_key', $key)->first();
+            $existing = $key === null ? null : $this->committed(Entry::query())->where('idempotency_key', $key)->first();
 
             if ($existing !== null) {
                 return $this->replay($existing, $rows['entry']['idempotency_fingerprint']);
@@ -112,7 +113,7 @@ class LedgerService
 
             $reversed = $rows['entry']['reverses_entry_id'];
 
-            if ($reversed !== null && Entry::query()->where('reverses_entry_id', $reversed)->exists()) {
+            if ($reversed !== null && $this->committed(Entry::query())->where('reverses_entry_id', $reversed)->exists()) {
                 throw AlreadyReversedException::forEntry($reversed, $e);
             }
 
@@ -227,7 +228,7 @@ class LedgerService
             $lock->value('id');
 
             $replay = $idempotencyKey !== null
-                && Entry::query()->where('idempotency_key', $idempotencyKey)->exists();
+                && $this->committed(Entry::query())->where('idempotency_key', $idempotencyKey)->exists();
 
             if (! $replay) {
                 $guard($this->balance($from));
@@ -435,7 +436,21 @@ class LedgerService
             'idempotency_key' => $key,
         ]);
 
-        return new PostedEntry($existing, $existing->postings()->get(), true);
+        return new PostedEntry($existing, $this->committed($existing->postings()->getQuery())->get(), true);
+    }
+
+    /**
+     * Inside a caller's transaction a plain MySQL read sees the snapshot of its
+     * first read and misses a winner committed since; a locking read does not.
+     *
+     * @template TModel of \Illuminate\Database\Eloquent\Model
+     *
+     * @param  Builder<TModel>  $query
+     * @return Builder<TModel>
+     */
+    private function committed(Builder $query): Builder
+    {
+        return $this->connection()->getDriverName() === 'mysql' ? $query->sharedLock() : $query;
     }
 
     private function isUniqueViolation(QueryException $e): bool

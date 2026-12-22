@@ -243,3 +243,29 @@ it('waits for an open transaction that already posted into the account', functio
 
     expect($this->builder->build($this->cash)?->balance)->toBe(1_500);
 });
+
+it('sees a snapshot another connection built after the caller transaction first read', function () {
+    settledEntry([[$this->cash, 500], [$this->revenue, -500]]);
+
+    $name = config('ledgerkit.connection');
+    config(["database.connections.{$name}_competitor" => config("database.connections.{$name}")]);
+
+    $outcome = DB::connection($name)->transaction(function () use ($name) {
+        // The first read fixes the transaction's snapshot on MySQL.
+        expect(BalanceSnapshot::query()->count())->toBe(0);
+
+        config(['ledgerkit.connection' => "{$name}_competitor"]);
+
+        try {
+            expect(app(SnapshotBuilder::class)->build($this->cash))->not->toBeNull();
+        } finally {
+            config(['ledgerkit.connection' => $name]);
+        }
+
+        return $this->builder->attempt($this->cash);
+    });
+
+    expect($outcome->snapshot)->toBeNull()
+        ->and(BalanceSnapshot::query()->where('account_id', $this->cash->id)->count())->toBe(1)
+        ->and(Ledger::balance($this->cash))->toBe(500);
+});

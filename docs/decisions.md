@@ -200,7 +200,10 @@ connection committed while this one waited was invisible, and the guard approved
 account could no longer cover. Outside a caller's transaction the first plain read already
 comes after the lock, so it stays lock free there, which keeps the opposite-transfers test free
 of deadlocks. PostgreSQL's default read committed takes a fresh snapshot per statement and
-needs neither.
+needs neither. The snapshot builder reads the same way in a caller's MySQL transaction: with the
+old snapshot it missed a boundary another connection had just written and failed on the unique
+`(account_id, last_posting_id)` index, or chose a boundary over postings committed while it
+waited for their writers and never summed them.
 
 `reverse()` refuses an entry that already has a reversal before building anything, and a
 racing caller that passes that read still loses on the unique `reverses_entry_id` index, where

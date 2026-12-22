@@ -51,7 +51,14 @@ class SnapshotBuilder
         $account = $this->ledger->resolveAccount($account);
         $connection = $this->ledger->connection();
 
-        return $connection->transaction(function () use ($account, $connection, $ignoreMinTail) {
+        // Inside a caller's transaction a plain MySQL read sees the snapshot
+        // of the caller's first read, which predates the locks below: it
+        // missed snapshots and postings committed while they were awaited,
+        // and so wrote a duplicate boundary or a boundary over postings it
+        // never summed. Locking reads see what is committed.
+        $lockingRead = $connection->getDriverName() === 'mysql' && $connection->transactionLevel() > 0;
+
+        return $connection->transaction(function () use ($account, $connection, $ignoreMinTail, $lockingRead) {
             // Serializes concurrent builds of one account (and guarded
             // transfers from it) without blocking readers. FOR UPDATE, unlike
             // transferGuarded's FOR NO KEY UPDATE on PostgreSQL, also waits for
@@ -78,6 +85,7 @@ class SnapshotBuilder
             $previous = BalanceSnapshot::query()
                 ->where('account_id', $account->id)
                 ->orderByDesc('last_posting_id')
+                ->when($lockingRead, fn ($query) => $query->sharedLock())
                 ->first();
 
             $previousBoundary = $previous === null ? 0 : $previous->last_posting_id;
@@ -87,6 +95,7 @@ class SnapshotBuilder
                 ->where('account_id', $account->id)
                 ->where('id', '>', $previousBoundary)
                 ->where('created_at', '<=', Carbon::now()->subSeconds($window))
+                ->when($lockingRead, fn ($query) => $query->sharedLock())
                 ->max('id');
 
             if ($boundary === null) {
@@ -101,6 +110,7 @@ class SnapshotBuilder
                 ->where('account_id', $account->id)
                 ->where('id', '>', $previousBoundary)
                 ->where('id', '<=', $boundary)
+                ->when($lockingRead, fn ($query) => $query->sharedLock())
                 ->selectRaw('COUNT(*) AS posting_count, COALESCE(SUM(amount), 0) AS total')
                 ->first();
 

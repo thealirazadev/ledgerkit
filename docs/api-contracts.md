@@ -175,6 +175,11 @@ money moved on the first call, so the balance the guard would see already reflec
 respect a floor has to go through `transferGuarded` (or take the same lock); lock-free `post()`
 calls are not serialized against it. This is by design; see `docs/architecture.md`.
 
+Called inside your own transaction on MySQL, the balance is read with locking reads, so the guard
+sees what is committed rather than your transaction's earlier snapshot. Those locks last until
+your transaction ends, and two opposite guarded transfers in two such transactions can deadlock;
+MySQL then rolls one back with error 1213, to be retried (`docs/decisions.md`, section 15).
+
 ### Reversal
 
 ```php
